@@ -189,9 +189,9 @@ export const COPY = {
     previewKicker: "产品介绍",
     securityTitle: "使用协议",
     securityLead1:
-      "此产品改变了明文 Skill 的传播方式：按约定纳入保护的 <strong>Python 业务逻辑</strong>（节内 <code>def apply(ctx)</code>、路由到的 <code>scripts/*.py</code> 等）会加密进技能包，分发时不再附带这些实现的明文源码。",
+      "Skill 的核心创造多在 <strong>Python</strong>：函数、数据处理、运算与业务操作。本产品把 <strong>说明留在 SKILL.md</strong>，约定保护的 py（<code>apply</code>、<code>scripts/*.py</code> 等）<strong>加密进包</strong>，传播时不再附带明文实现。",
     securityLead2:
-      "SKILL.md 的说明与路由通常仍可读，便于 Agent 调用；未标进保护范围的 references 等也可明文随包。加密意在抬高 AI 通读与专业人员逆向的成本，<strong>不构成内容绝不外泄的保证</strong>（范围见下方安全说明）。",
+      "Agent 仍可读用法；守住的是 py 里的函数、数据与操作。加密抬高 AI 读取与逆向成本，<strong>不构成绝不外泄的保证</strong>（见下方安全说明）。",
     securityPoint1:
       "保护后也请<strong>妥善保存您的原文</strong>；保护后的 Skill 产物<strong>不可再次还原</strong>为上传前的原文。",
     securityPoint2:
@@ -200,7 +200,7 @@ export const COPY = {
       "保护强度与泄漏风险均由使用者自行判断与承担；如发生原文泄漏或功能异常，本产品不承担责任。",
     compatTitle: "安全说明",
     compatBody:
-      "保护范围按保护要求的写法界定：对约定纳入的 py 文件内容进行加密，以此保护业务逻辑、运算与数据处理；未按约定标明的 MD、references 等仍为明文随包。",
+      "按约定界定范围：纳入保护的 Python（函数、数据结构与处理、运算操作等）会加密；未标明的 SKILL.md、references 可明文随包。",
     protocolTitle: "安全协议",
     protocolBody:
       "本次 Demo 中选择的 Skill 会发送到保护服务以完成当次保护与加固，远程为安全阿里云环境，不会保存您的任何文件和内容，请放心使用。",
@@ -419,9 +419,9 @@ export const COPY = {
     previewKicker: "Product overview",
     securityTitle: "Terms of use",
     securityLead1:
-      "This product changes how Skills spread: <strong>Python business logic</strong> you mark in scope (e.g. fenced <code>def apply(ctx)</code>, routed <code>scripts/*.py</code>) is encrypted in the package so those implementations are not shipped as plain source.",
+      "A Skill’s creative core usually lives in <strong>Python</strong>: functions, data handling, computation, and operations. <strong>Guidance stays in SKILL.md</strong>; in-scope py (<code>apply</code>, <code>scripts/*.py</code>, etc.) is <strong>encrypted in the package</strong> so you don’t ship plain implementations.",
     securityLead2:
-      "SKILL.md narratives and routes usually stay readable for agents; references outside the boundary may stay plaintext in the package. Encryption raises the cost of AI scraping and expert reverse engineering; <strong>it is not a guarantee against leaks</strong> (see Security notes below).",
+      "Agents still see how to use it; you protect functions, data, and operations in py. Encryption raises the cost of AI scraping and reverse engineering; <strong>not a guarantee against leaks</strong> (see Security notes).",
     securityPoint1:
       "Keep your <strong>original source</strong> in a safe place after packing; a protected Skill package <strong>cannot be restored</strong> to the pre-pack upload.",
     securityPoint2:
@@ -430,7 +430,7 @@ export const COPY = {
       "You judge protection strength and leak risk. We are not liable for plaintext leaks or functional issues.",
     compatTitle: "Security notes",
     compatBody:
-      "Protection follows the agreed authoring rules: Python you mark in scope (e.g. routed scripts/*.py or skill-protect fences) is encrypted to shield business logic, computation, and data handling; other MD and references stay plaintext in the package unless you mark them too.",
+      "You define the boundary: in-scope Python (functions, data structures and processing, operations) is encrypted; unmarked SKILL.md and references may stay plaintext.",
     protocolTitle: "Security protocol",
     protocolBody:
       "Skills you select in this demo are sent to the protection service for packaging and hardening on secure Alibaba Cloud infrastructure. We do not store your files or content—use with confidence.",

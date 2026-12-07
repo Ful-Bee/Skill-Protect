@@ -1,22 +1,16 @@
 <script setup>
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import JSZip from "jszip";
-import {
-  analyzeSkillForDemo,
-  packageSkillForDemo,
-} from "@skill-protect-lib/demo-pack.js";
-import { builtFileBytes } from "@skill-protect-lib/package-file-encoding.js";
+import { analyzeSkillForDemo, packageSkillForDemo } from "./sp-pack-client.js";
+import { builtFileBytes } from "./built-file-bytes.js";
 import { spTemplateDemoBundle } from "../examples/sp-template-demo/demo-bundle.js";
 import { COPY, initialLang } from "./i18n.js";
 import {
-  buildFixedPackPayload,
   formatBytes,
   packServiceEnabled,
-  packSource,
   recordDemoVisit,
   submitDemoIntent,
 } from "./api.js";
-import { hardenBuiltBlackbox } from "@skill-protect-lib/pack-blackbox-entry.js";
 import { delay, fireConfetti } from "./confetti.js";
 
 const lang = ref(initialLang());
@@ -219,7 +213,7 @@ async function ingest(pairs) {
   skillText.value = skillFile.content;
   sourceRefs.value = refs.slice();
   try {
-    parsed.value = analyzeSkillForDemo({
+    parsed.value = await analyzeSkillForDemo({
       skillText: skillText.value,
       references: sourceRefs.value,
     });
@@ -317,7 +311,7 @@ async function loadExample() {
   originalFiles.value = spTemplateDemoBundle.files.slice();
   sourceRefs.value = spTemplateDemoBundle.references.slice();
   try {
-    parsed.value = analyzeSkillForDemo({
+    parsed.value = await analyzeSkillForDemo({
       skillText: skillText.value,
       references: sourceRefs.value,
     });
@@ -345,23 +339,16 @@ async function doProtect(forceOriginal = false) {
   try {
     await delay(80);
     progress.value = Math.max(progress.value, 42);
-    const out = packageSkillForDemo({
+    progress.value = Math.max(progress.value, 55);
+    packing.value = packServiceEnabled() && !serviceDown.value;
+    const out = await packageSkillForDemo({
       skillText: skillText.value,
       references: sourceRefs.value,
+      callProtect: packServiceEnabled() && !serviceDown.value,
     });
     result.value = out.result;
-    let packInfo = out.packInfo || {};
-    if (packServiceEnabled() && !serviceDown.value) {
-      progress.value = Math.max(progress.value, 62);
-      packing.value = true;
-      packInfo = await hardenBuiltBlackbox(out.result, packSource, (p) =>
-        buildFixedPackPayload({
-          ...p,
-          valueJsSecurityTier: out.result.valueJsSecurityTier,
-        }),
-      );
-      packing.value = false;
-    }
+    const packInfo = out.packInfo || {};
+    packing.value = false;
     activeFile.value = "SkillProtect/skillProtect.js";
     const tierNote = packInfo.shimPolicyPinned
       ? ` · ${t.value.shimPinned}`

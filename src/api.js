@@ -11,11 +11,11 @@ function apiUrl(path) {
 function isFcGatewayPayload(data) {
   return Boolean(
     data &&
-      typeof data === "object" &&
-      typeof data.Code === "string" &&
-      typeof data.RequestId === "string" &&
-      data.success === undefined &&
-      data.ok === undefined,
+    typeof data === "object" &&
+    typeof data.Code === "string" &&
+    typeof data.RequestId === "string" &&
+    data.success === undefined &&
+    data.ok === undefined,
   );
 }
 
@@ -50,7 +50,7 @@ export function recordDemoVisit() {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ demo: "skill-protect" }),
     keepalive: true,
-  }).catch(() => {});
+  }).catch(() => { });
 }
 
 export async function submitDemoIntent(payload) {
@@ -146,20 +146,6 @@ export async function packSource(payload) {
     throw err;
   }
   return data.result;
-}
-
-import {
-  packPayloadBuilderForTier,
-  VALUEJS_SECURITY_TIER_SANDBOX,
-} from "@skill-protect-lib/valuejs-pack-preset.js";
-
-export function buildFixedPackPayload({
-  sourceName,
-  sourceContent,
-  valueJsSecurityTier = VALUEJS_SECURITY_TIER_SANDBOX,
-}) {
-  const build = packPayloadBuilderForTier(valueJsSecurityTier);
-  return build({ sourceName, sourceContent });
 }
 
 export function formatBytes(n) {

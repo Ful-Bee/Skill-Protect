@@ -20,12 +20,12 @@ Script Protect：在浏览器内解析 SKILL.md，生成 `SKILL.md` + `SkillProt
 
 ## 与主仓库
 
-本目录为独立 Git 仓库 [Ful-Bee/Skill-Protect](https://github.com/Ful-Bee/Skill-Protect)。浏览器 Demo 需要同仓内的 `lib/`（由主仓同步进来）。
+本目录为独立 Git 仓库 [Ful-Bee/Skill-Protect](https://github.com/Ful-Bee/Skill-Protect)。**公开仓不包含 `lib/`**；封装与 ValueJS 加固走阿里云 FC（`/api/skill-protect/*`）。发布流程见主仓 [docs/GITHUB-PUBLISH-VALUEJS.md](../docs/GITHUB-PUBLISH-VALUEJS.md)。
 
 ```bash
-# 在 skill-protect 主目录（与 github-demo 同级）
-npm run publish:github-demo
-# 等价：同步 lib/ 示例 → 本机 :3100 ValueJS 试打包 → 用阿里云地址构建 dist
+# 在 skill-protect 主目录
+npm run publish:github-protected
+# 同步 UI/示例 → ValueJS 试打包 → 构建 → 加固 dist/assets/*.js
 
 cd github-demo && git add -A && git commit && git push
 ```

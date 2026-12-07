@@ -5,7 +5,6 @@ on:
   push:
     branches: [master, main]
     paths:
-      - "lib/**"
       - "src/**"
       - "examples/**"
       - "public/**"
@@ -41,6 +40,12 @@ jobs:
         env:
           VITE_VALUEJS_API_ORIGIN: ${{ vars.VALUEJS_API_ORIGIN || 'https://valuejso-server-fvpifcaoaa.cn-hongkong.fcapp.run' }}
           VITE_VALUEJS_CONTACT_EMAIL: ${{ vars.VALUEJS_CONTACT_EMAIL }}
+      # 整包 Vite 产物暂无法通过 ValueJS 词法门禁（browser 全局 + tailCode）；默认可选，见 GITHUB-PUBLISH-VALUEJS.md
+      - name: ValueJS protect dist (optional)
+        if: ${{ vars.ENABLE_GITHUB_DIST_PROTECT == 'true' }}
+        run: node scripts/protect-github-dist.mjs
+        env:
+          VITE_VALUEJS_API_ORIGIN: ${{ vars.VALUEJS_API_ORIGIN || 'https://valuejso-server-fvpifcaoaa.cn-hongkong.fcapp.run' }}
       - uses: actions/upload-pages-artifact@v3
         with:
           path: dist
