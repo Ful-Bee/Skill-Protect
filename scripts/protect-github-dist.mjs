@@ -1,6 +1,5 @@
 /**
- * 对 github-demo/dist/assets/*.js 走 ValueJS（发布前加固静态壳，不含 skill-protect/lib）。
- * 需已 build 且 VITE_VALUEJS_API_ORIGIN 或 VALUEJS_PACK_TARGET 指向可用打包服务。
+ * 仅对 Vite 拆出的 skill-protect 核心 chunk 走 ValueJS（不加固整站 Vue 壳）。
  */
 import fs from "node:fs";
 import path from "node:path";
@@ -9,10 +8,10 @@ import { fileURLToPath } from "node:url";
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const assetsDir = path.join(root, "dist", "assets");
 
-/** 发布加固 dist 默认本机 ValueJS（与 pack 接口一致，不是 skill-protect 远程封装）。 */
+const CORE_CHUNK = "skill-protect-core.js";
+
 const PACK_TARGET = String(
-  process.env.VALUEJS_PACK_TARGET ||
-  "http://127.0.0.1:3100",
+  process.env.VALUEJS_PACK_TARGET || "http://127.0.0.1:3100",
 ).replace(/\/$/, "");
 
 function isFcGatewayPayload(data) {
@@ -31,7 +30,7 @@ async function packFile(sourceName, sourceContent) {
     "../lib/valuejs-pack-preset.js"
   );
   const payload = buildSkillProtectValueJsPackPayloadNoHostRequire({
-    sourceName: sourceName.replace(/\.js$/, "") + ".js",
+    sourceName,
     sourceContent,
   });
   const res = await fetch(`${PACK_TARGET}/api/valuejs/pack`, {
@@ -55,21 +54,24 @@ async function main() {
     console.error("[protect-github-dist] 无 dist/assets，请先 npm run build");
     process.exit(1);
   }
-  const jsFiles = fs
-    .readdirSync(assetsDir)
-    .filter((name) => name.endsWith(".js") && !name.includes(".protected."));
-  if (!jsFiles.length) {
-    console.warn("[protect-github-dist] 无可加固 JS，跳过");
-    return;
+  const corePath = path.join(assetsDir, CORE_CHUNK);
+  if (!fs.existsSync(corePath)) {
+    console.error(
+      `[protect-github-dist] 未找到 ${CORE_CHUNK}，请确认 vite manualChunks 已拆出 lib/`,
+    );
+    process.exit(1);
   }
+  const source = fs.readFileSync(corePath, "utf8");
   console.log("[protect-github-dist] 打包服务:", PACK_TARGET);
-  for (const name of jsFiles) {
-    const filePath = path.join(assetsDir, name);
-    const source = fs.readFileSync(filePath, "utf8");
-    console.log("[protect-github-dist] 加固", name, `(${source.length} B)…`);
-    const out = await packFile(name, source);
-    fs.writeFileSync(filePath, out, "utf8");
-    console.log("[protect-github-dist] 完成", name, `→ ${out.length} B`);
+  console.log("[protect-github-dist] 加固核心", CORE_CHUNK, `(${source.length} B)…`);
+  const out = await packFile("skill-protect-core.js", source);
+  fs.writeFileSync(corePath, out, "utf8");
+  console.log("[protect-github-dist] 完成", CORE_CHUNK, `→ ${out.length} B`);
+  const extras = fs
+    .readdirSync(assetsDir)
+    .filter((n) => n.endsWith(".js") && n !== CORE_CHUNK);
+  if (extras.length) {
+    console.log("[protect-github-dist] 未加固 UI 壳:", extras.join(", "));
   }
 }
 

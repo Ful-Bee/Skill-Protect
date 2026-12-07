@@ -12,9 +12,24 @@ export default defineConfig({
   root: __dirname,
   plugins: [vue(), viteEnrichValueJsPackPlugin()],
   build: {
+    minify: process.env.VITE_BUILD_MINIFY === "0" ? false : "esbuild",
     rollupOptions: {
       output: {
-        manualChunks: undefined,
+        manualChunks(id) {
+          if (
+            id.includes("/lib/") ||
+            id.includes("\\lib\\") ||
+            id.includes("skill-protect-core")
+          ) {
+            return "skill-protect-core";
+          }
+        },
+        chunkFileNames: (chunkInfo) => {
+          if (chunkInfo.name === "skill-protect-core") {
+            return "assets/skill-protect-core.js";
+          }
+          return "assets/[name]-[hash].js";
+        },
       },
     },
   },

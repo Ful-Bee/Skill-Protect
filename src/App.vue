@@ -1,11 +1,16 @@
 <script setup>
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import JSZip from "jszip";
-import { analyzeSkillForDemo, packageSkillForDemo } from "../lib/demo-pack.js";
-import { builtFileBytes } from "../lib/package-file-encoding.js";
-import { normalizeUploadPaths } from "../lib/normalize-upload-paths.js";
-import { referencesFromUploadFiles } from "../lib/skill-source-inventory.js";
-import { buildSourceBrowserFlatList } from "../lib/skill-source-browser-tree.js";
+import {
+  analyzeSkillForDemo,
+  packageSkillForDemo,
+  builtFileBytes,
+  normalizeUploadPaths,
+  referencesFromUploadFiles,
+  buildSourceBrowserFlatList,
+  hardenBuiltBlackbox,
+  mergePackChangePreviewIntoSkillMarkdown,
+} from "./skill-protect-core.js";
 import { spTemplateDemoBundle } from "../examples/sp-template-demo/demo-bundle.js";
 import { pySkillSourceBundle } from "../examples/py-skill-source/demo-bundle.js";
 import { pySkillGapBundle } from "../examples/py-skill-gap-source/demo-bundle.js";
@@ -19,9 +24,7 @@ import {
   recordDemoVisit,
   submitDemoIntent,
 } from "./api.js";
-import { hardenBuiltBlackbox } from "../lib/pack-blackbox-entry.js";
 import { delay, fireConfetti } from "./confetti.js";
-import { mergePackChangePreviewIntoSkillMarkdown } from "../lib/pack-change-preview.js";
 import { isMarkdownPath, markdownSectionHeadingId } from "./markdown.js";
 import MdView from "./MdView.vue";
 import {

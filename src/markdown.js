@@ -1,7 +1,9 @@
 import { marked } from "marked";
-import { base64ToBytes } from "../lib/binary-bytes.js";
-import { extractPackAddBlocksForRender } from "../lib/pack-add-markers.js";
-import { looksLikePostPackCliSource } from "../lib/post-pack-cli.js";
+import {
+  base64ToBytes,
+  extractPackAddBlocksForRender,
+  looksLikePostPackCliSource,
+} from "./skill-protect-core.js";
 
 const ROUTE_CHG_TOKEN_RE = /\u2063RTCHG([A-Za-z0-9+/=]+)\u2063/g;
 
