@@ -15,6 +15,7 @@ import { spTemplateDemoBundle } from "../examples/sp-template-demo/demo-bundle.j
 import { pySkillSourceBundle } from "../examples/py-skill-source/demo-bundle.js";
 import { pySkillGapBundle } from "../examples/py-skill-gap-source/demo-bundle.js";
 import { converterSkillBundle } from "../examples/skillprotect-converter-skill/demo-bundle.js";
+import { englishDemoBundle } from "./english-demo-bundle.js";
 import { COPY, initialLang } from "./i18n.js";
 import {
   buildFixedPackPayload,
@@ -735,6 +736,10 @@ function loadExampleStandard() {
 }
 
 function loadExamplePyRaw() {
+  if (lang.value === "en") {
+    applyExampleBundle(englishDemoBundle, "Customer Renewal Insights");
+    return;
+  }
   applyExampleBundle(pySkillSourceBundle, "客户续增洞察");
 }
 
