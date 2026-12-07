@@ -4,8 +4,17 @@ on:
   workflow_dispatch:
   push:
     branches: [master, main]
-    paths-ignore:
-      - "README.md"
+    paths:
+      - "lib/**"
+      - "src/**"
+      - "examples/**"
+      - "public/**"
+      - "scripts/**"
+      - "vite.config.js"
+      - "package.json"
+      - "package-lock.json"
+      - "index.html"
+      - ".github/workflows/pages.yml"
 
 permissions:
   contents: read
@@ -31,6 +40,7 @@ jobs:
       - run: npm run build
         env:
           VITE_VALUEJS_API_ORIGIN: ${{ vars.VALUEJS_API_ORIGIN || 'https://valuejso-server-fvpifcaoaa.cn-hongkong.fcapp.run' }}
+          VITE_VALUEJS_CONTACT_EMAIL: ${{ vars.VALUEJS_CONTACT_EMAIL }}
       - uses: actions/upload-pages-artifact@v3
         with:
           path: dist

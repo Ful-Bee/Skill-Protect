@@ -1,15 +1,22 @@
 <script setup>
-import { computed, onUnmounted, ref, watch } from "vue";
+import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import JSZip from "jszip";
-import { protectCore, syncSessionDigestAfterPack } from "../lib/core.js";
-import exampleSkill from "../examples/meeting-notes/SKILL.md?raw";
+import {
+  analyzeSkillForDemo,
+  packageSkillForDemo,
+} from "@skill-protect-lib/demo-pack.js";
+import { builtFileBytes } from "@skill-protect-lib/package-file-encoding.js";
+import { spTemplateDemoBundle } from "../examples/sp-template-demo/demo-bundle.js";
 import { COPY, initialLang } from "./i18n.js";
 import {
   buildFixedPackPayload,
   formatBytes,
   packServiceEnabled,
   packSource,
+  recordDemoVisit,
+  submitDemoIntent,
 } from "./api.js";
+import { hardenBuiltBlackbox } from "@skill-protect-lib/pack-blackbox-entry.js";
 import { delay, fireConfetti } from "./confetti.js";
 
 const lang = ref(initialLang());
@@ -37,10 +44,9 @@ const error = ref("");
 const notice = ref("");
 const protectInfo = ref("");
 const serviceDown = ref(false);
-const serviceReady = computed(() => packServiceEnabled() && !serviceDown.value);
+const packReady = computed(() => packServiceEnabled() && !serviceDown.value);
 const dragOver = ref(false);
 const showOriginal = ref(false);
-const callProtect = ref(true);
 const activeFile = ref("SKILL.md");
 const folderInput = ref(null);
 const zipInput = ref(null);
@@ -55,9 +61,26 @@ const progressLabel = computed(() => {
 });
 const packCelebrate = ref(false);
 const highlightDownload = ref(false);
-const showPackOverlay = computed(
-  () => (protecting.value && callProtect.value) || packCelebrate.value,
+const intent = ref("");
+const partnerKind = ref("consult");
+const person = ref("");
+const org = ref("");
+const contact = ref("");
+const note = ref("");
+const intentSent = ref("");
+const intentHint = ref("");
+const isLocalDev = computed(() => {
+  if (typeof window === "undefined") return false;
+  const h = window.location.hostname;
+  return h === "localhost" || h === "127.0.0.1";
+});
+const publicEmail = computed(
+  () =>
+    String(import.meta.env.VITE_VALUEJS_CONTACT_EMAIL || "").trim() ||
+    "634688344@qq.com",
 );
+const wechatQrUrl = `${import.meta.env.BASE_URL}wechat.jpg`;
+const showPackOverlay = computed(() => protecting.value || packCelebrate.value);
 const overlayTitle = computed(() => {
   if (packCelebrate.value) return t.value.protectSuccess;
   if (packing.value) return t.value.progressPack;
@@ -196,13 +219,12 @@ async function ingest(pairs) {
   skillText.value = skillFile.content;
   sourceRefs.value = refs.slice();
   try {
-    await Promise.resolve();
-    parsed.value = protectCore({
+    parsed.value = analyzeSkillForDemo({
       skillText: skillText.value,
       references: sourceRefs.value,
     });
   } catch (e) {
-    error.value = e.message;
+    error.value = e?.message || String(e);
     sourceName.value = "";
     skillText.value = "";
   }
@@ -284,23 +306,23 @@ async function onDrop(e) {
   }
 }
 
-function loadExample() {
+async function loadExample() {
   error.value = "";
   notice.value = "";
   result.value = null;
   showOriginal.value = false;
-  sourceName.value = "meeting-notes（内置示例）";
+  sourceName.value = "商机打分示例";
   inputKind.value = "example";
-  skillText.value = exampleSkill;
-  originalFiles.value = [{ path: "SKILL.md", content: exampleSkill }];
-  sourceRefs.value = [];
+  skillText.value = spTemplateDemoBundle.skillText;
+  originalFiles.value = spTemplateDemoBundle.files.slice();
+  sourceRefs.value = spTemplateDemoBundle.references.slice();
   try {
-    parsed.value = protectCore({
+    parsed.value = analyzeSkillForDemo({
       skillText: skillText.value,
       references: sourceRefs.value,
     });
   } catch (e) {
-    error.value = e.message;
+    error.value = e?.message || String(e);
     sourceName.value = "";
     skillText.value = "";
   }
@@ -310,7 +332,7 @@ async function doProtect(forceOriginal = false) {
   error.value = "";
   notice.value = "";
   protecting.value = true;
-  if (forceOriginal || !callProtect.value) {
+  if (forceOriginal) {
     await downloadOriginalZip();
     notice.value = t.value.originalDone;
     protecting.value = false;
@@ -321,25 +343,30 @@ async function doProtect(forceOriginal = false) {
   progress.value = 0;
   startProgress();
   try {
-    const built = protectCore(
-      { skillText: skillText.value, references: sourceRefs.value },
-      {},
-    );
-    const entry = built.files.find((f) => f.path === "scripts/a.js");
-    progress.value = Math.max(progress.value, 58);
-    packing.value = true;
-    const packed = await packSource(
-      buildFixedPackPayload({
-        sourceName: "index.js",
-        sourceContent: entry.content,
-      }),
-    );
-    packing.value = false;
-    entry.content = packed.outputContent;
-    syncSessionDigestAfterPack(built, entry.content);
-    result.value = built;
-    activeFile.value = "SKILL.md";
-    protectInfo.value = `${formatBytes(packed.outputBytes || entry.content.length)} · ${packed.durationMs || 0} ms`;
+    await delay(80);
+    progress.value = Math.max(progress.value, 42);
+    const out = packageSkillForDemo({
+      skillText: skillText.value,
+      references: sourceRefs.value,
+    });
+    result.value = out.result;
+    let packInfo = out.packInfo || {};
+    if (packServiceEnabled() && !serviceDown.value) {
+      progress.value = Math.max(progress.value, 62);
+      packing.value = true;
+      packInfo = await hardenBuiltBlackbox(out.result, packSource, (p) =>
+        buildFixedPackPayload({
+          ...p,
+          valueJsSecurityTier: out.result.valueJsSecurityTier,
+        }),
+      );
+      packing.value = false;
+    }
+    activeFile.value = "SkillProtect/skillProtect.js";
+    const tierNote = packInfo.shimPolicyPinned
+      ? ` · ${t.value.shimPinned}`
+      : "";
+    protectInfo.value = `${formatBytes(packInfo.outputBytes || 0)} · ${packInfo.durationMs || 0} ms${tierNote}`;
     progress.value = 100;
     packing.value = false;
     packCelebrate.value = true;
@@ -351,6 +378,8 @@ async function doProtect(forceOriginal = false) {
   } catch (e) {
     error.value = e?.message || String(e);
     if (e?.serviceDown) serviceDown.value = true;
+    packCelebrate.value = false;
+    progress.value = 0;
   } finally {
     packing.value = false;
     protecting.value = false;
@@ -404,7 +433,7 @@ async function downloadZip() {
   highlightDownload.value = false;
   const zip = new JSZip();
   for (const f of result.value.files)
-    zip.file(wrapDir.value + f.path, f.content);
+    zip.file(wrapDir.value + f.path, builtFileBytes(f), { binary: true });
   saveBlob(
     await zip.generateAsync({ type: "blob" }),
     baseName.value + "-protected.zip",
@@ -435,6 +464,41 @@ function downloadSingleMd() {
     );
 }
 
+function resetIntent() {
+  intent.value = "";
+  intentSent.value = "";
+  intentHint.value = "";
+  note.value = "";
+  person.value = "";
+  org.value = "";
+  contact.value = "";
+  partnerKind.value = "consult";
+}
+
+function openIntent(id) {
+  intent.value = id;
+  intentSent.value = "";
+  intentHint.value = "";
+}
+
+async function submitIntent() {
+  intentHint.value = "";
+  try {
+    await submitDemoIntent({
+      intent: intent.value,
+      kind: intent.value === "partner" ? partnerKind.value : "",
+      name: person.value,
+      org: org.value,
+      contact: contact.value,
+      note: note.value,
+      sourceName: sourceName.value,
+    });
+    intentSent.value = intent.value;
+  } catch (e) {
+    intentHint.value = e?.message || String(e);
+  }
+}
+
 function again() {
   step.value = "work";
   sourceName.value = "";
@@ -451,7 +515,12 @@ function again() {
   activeFile.value = "SKILL.md";
   packCelebrate.value = false;
   highlightDownload.value = false;
+  resetIntent();
 }
+
+onMounted(() => {
+  recordDemoVisit();
+});
 
 onUnmounted(() => clearInterval(progressTimer));
 </script>
@@ -480,8 +549,8 @@ onUnmounted(() => clearInterval(progressTimer));
             EN
           </button>
         </div>
-        <div class="pill" :class="{ bad: !serviceReady }">
-          {{ serviceReady ? t.ready : t.unavailable }}
+        <div class="pill" :class="{ bad: !packReady }">
+          {{ packReady ? t.ready : t.unavailable }}
         </div>
       </div>
     </header>
@@ -511,137 +580,158 @@ onUnmounted(() => clearInterval(progressTimer));
 
           <main class="card stage">
             <div class="panel-scroll">
-              <section v-if="step === 'work'" class="panel">
-                <h2>{{ t.chooseTitle }}</h2>
-                <p class="muted">{{ t.chooseLead }}</p>
-                <div
-                  class="drop"
-                  :class="{ over: dragOver, filled: !!skillText }"
-                  @dragenter.prevent="dragOver = true"
-                  @dragover.prevent="dragOver = true"
-                  @dragleave.prevent="dragOver = false"
-                  @drop.prevent="onDrop"
-                >
-                  <strong>{{ sourceName || t.dropEmpty }}</strong>
-                  <span class="muted">{{
-                    sourceName ? formatBytes(sourceBytes) : t.dropHint
-                  }}</span>
-                </div>
-                <div class="actions">
-                  <button
-                    class="btn"
-                    type="button"
-                    @click="folderInput?.click()"
+              <section v-if="step === 'work'" class="panel done-panel">
+                <header class="done-hero">
+                  <div class="work-badge" aria-hidden="true">
+                    <svg
+                      width="26"
+                      height="26"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="2"
+                    >
+                      <path
+                        d="M22 19a2 2 0 01-2 2H4a2 2 0 01-2-2V5a2 2 0 012-2h5l2 3h9a2 2 0 012 2z"
+                        stroke-linecap="round"
+                        stroke-linejoin="round"
+                      />
+                    </svg>
+                  </div>
+                  <div class="done-hero-text">
+                    <h2>{{ t.chooseTitle }}</h2>
+                    <p class="muted">{{ t.chooseLead }}</p>
+                  </div>
+                </header>
+
+                <div class="work-upload">
+                  <div
+                    class="drop"
+                    :class="{ over: dragOver, filled: !!skillText }"
+                    @dragenter.prevent="dragOver = true"
+                    @dragover.prevent="dragOver = true"
+                    @dragleave.prevent="dragOver = false"
+                    @drop.prevent="onDrop"
                   >
-                    {{ t.pickFolder }}
-                  </button>
-                  <button class="btn" type="button" @click="zipInput?.click()">
-                    {{ t.pickZip }}
-                  </button>
-                  <button class="btn" type="button" @click="mdInput?.click()">
-                    {{ t.pickMd }}
-                  </button>
-                  <button class="btn" type="button" @click="loadExample">
-                    {{ t.sample }}
-                  </button>
-                  <input
-                    ref="folderInput"
-                    class="hidden"
-                    type="file"
-                    webkitdirectory
-                    directory
-                    multiple
-                    @change="onPick"
-                  />
-                  <input
-                    ref="zipInput"
-                    class="hidden"
-                    type="file"
-                    accept=".zip"
-                    @change="onPick"
-                  />
-                  <input
-                    ref="mdInput"
-                    class="hidden"
-                    type="file"
-                    accept=".md"
-                    @change="onPick"
-                  />
-                </div>
-                <div class="notice">
-                  <strong>{{ t.reqTitle }}</strong>
-                  <p>{{ t.req1 }}</p>
-                  <p>{{ t.req2 }}</p>
+                    <strong>{{ sourceName || t.dropEmpty }}</strong>
+                    <span class="muted">{{
+                      sourceName ? formatBytes(sourceBytes) : t.dropHint
+                    }}</span>
+                  </div>
+                  <div class="actions">
+                    <button
+                      class="btn btn-has-icon"
+                      type="button"
+                      @click="folderInput?.click()"
+                    >
+                      <svg
+                        class="btn-icon"
+                        width="16"
+                        height="16"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        stroke-width="2"
+                        aria-hidden="true"
+                      >
+                        <path
+                          d="M22 19a2 2 0 01-2 2H4a2 2 0 01-2-2V5a2 2 0 012-2h5l2 3h9a2 2 0 012 2z"
+                          stroke-linecap="round"
+                          stroke-linejoin="round"
+                        />
+                      </svg>
+                      {{ t.pickFolder }}
+                    </button>
+                    <button
+                      class="btn btn-has-icon"
+                      type="button"
+                      @click="zipInput?.click()"
+                    >
+                      <svg
+                        class="btn-icon"
+                        width="16"
+                        height="16"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        stroke-width="2"
+                        aria-hidden="true"
+                      >
+                        <path
+                          d="M21 8v11a2 2 0 01-2 2H5a2 2 0 01-2-2V8"
+                          stroke-linecap="round"
+                          stroke-linejoin="round"
+                        />
+                        <path
+                          d="M3 8h18V6a2 2 0 00-2-2H5a2 2 0 00-2 2v2z"
+                          stroke-linecap="round"
+                          stroke-linejoin="round"
+                        />
+                        <path d="M10 12h4M12 10v4" stroke-linecap="round" />
+                      </svg>
+                      {{ t.pickZip }}
+                    </button>
+                    <button
+                      class="btn btn-has-icon"
+                      type="button"
+                      @click="mdInput?.click()"
+                    >
+                      <svg
+                        class="btn-icon"
+                        width="16"
+                        height="16"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        stroke-width="2"
+                        aria-hidden="true"
+                      >
+                        <path
+                          d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8l-6-6z"
+                          stroke-linecap="round"
+                          stroke-linejoin="round"
+                        />
+                        <path
+                          d="M14 2v6h6M8 13h2l1 3 1-3h2"
+                          stroke-linecap="round"
+                          stroke-linejoin="round"
+                        />
+                      </svg>
+                      {{ t.pickMd }}
+                    </button>
+                    <button class="btn" type="button" @click="loadExample">
+                      {{ t.sample }}
+                    </button>
+                    <input
+                      ref="folderInput"
+                      class="hidden"
+                      type="file"
+                      webkitdirectory
+                      directory
+                      multiple
+                      @change="onPick"
+                    />
+                    <input
+                      ref="zipInput"
+                      class="hidden"
+                      type="file"
+                      accept=".zip"
+                      @change="onPick"
+                    />
+                    <input
+                      ref="mdInput"
+                      class="hidden"
+                      type="file"
+                      accept=".md"
+                      @change="onPick"
+                    />
+                  </div>
                 </div>
                 <pre v-if="skillText" class="source-preview"
                   >{{ skillText.slice(0, 900)
                   }}{{ skillText.length > 900 ? "\n…" : "" }}</pre
                 >
 
-                <template v-if="parsed">
-                  <hr class="sep" />
-                  <h2>{{ t.buildTitle }}</h2>
-                  <p class="muted">{{ t.buildLead }}</p>
-                  <div class="summary">
-                    <div>
-                      <span>{{ t.name }}</span
-                      ><strong>{{ parsed?.meta.name || "-" }}</strong>
-                    </div>
-                    <div>
-                      <span>{{ t.description }}</span
-                      ><strong>{{ parsed?.meta.description || "-" }}</strong>
-                    </div>
-                    <div>
-                      <span>{{ t.sections }}</span
-                      ><strong>{{ parsed?.sections.length || 0 }}</strong>
-                    </div>
-                    <div>
-                      <span>{{ t.docs }}</span
-                      ><strong>{{ parsed?.protectedDocs?.length ?? 0 }}</strong>
-                    </div>
-                    <div>
-                      <span>{{ t.plain }}</span
-                      ><strong>{{ parsed?.plainFiles?.length ?? 0 }}</strong>
-                    </div>
-                  </div>
-                  <ul class="future">
-                    <li v-for="s in parsed?.sections || []" :key="s.id">
-                      {{ s.title }} · {{ formatBytes(s.bytes) }}
-                    </li>
-                  </ul>
-                  <div class="actions">
-                    <button
-                      class="btn"
-                      type="button"
-                      @click="showOriginal = !showOriginal"
-                    >
-                      {{ showOriginal ? t.hideOriginal : t.viewOriginal }}
-                    </button>
-                    <span class="muted">{{ t.originalHint }}</span>
-                  </div>
-                  <textarea
-                    v-if="showOriginal"
-                    readonly
-                    class="source-preview"
-                    :value="skillText"
-                  ></textarea>
-                  <label class="check"
-                    ><input v-model="callProtect" type="checkbox" />
-                    {{ t.callProtect }}</label
-                  >
-                  <p class="muted">{{ t.buildHint }}</p>
-                </template>
-
-                <div v-if="protecting && !callProtect" class="progress-box">
-                  <div class="progress-head">
-                    <span>{{ progressLabel }}</span
-                    ><strong>{{ progress }}%</strong>
-                  </div>
-                  <div class="bar">
-                    <span :style="{ width: progress + '%' }"></span>
-                  </div>
-                  <p v-if="protectInfo" class="muted">{{ protectInfo }}</p>
-                </div>
                 <p v-if="ingesting" class="banner">{{ t.ingesting }}</p>
                 <p v-if="notice" class="banner">{{ notice }}</p>
                 <p v-if="error" class="banner">{{ error }}</p>
@@ -737,15 +827,20 @@ onUnmounted(() => clearInterval(progressTimer));
 
             <div class="stage-footer">
               <template v-if="step === 'work'">
+                <span
+                  v-if="!parsed"
+                  class="stage-footer-disabled-wrap"
+                  :title="t.pickFileFirst"
+                >
+                  <button class="btn primary" type="button" disabled>
+                    {{ t.buildStart }}
+                  </button>
+                </span>
                 <button
+                  v-else
                   class="btn primary"
                   type="button"
-                  :disabled="
-                    !parsed ||
-                    ingesting ||
-                    protecting ||
-                    (callProtect && !serviceReady)
-                  "
+                  :disabled="ingesting || protecting"
                   @click="doProtect()"
                 >
                   {{ protecting ? t.protecting : t.buildStart }}
@@ -759,6 +854,7 @@ onUnmounted(() => clearInterval(progressTimer));
                   {{ t.retry }}
                 </button>
                 <button
+                  v-if="isLocalDev"
                   class="btn"
                   type="button"
                   :disabled="!parsed || protecting"
@@ -795,21 +891,29 @@ onUnmounted(() => clearInterval(progressTimer));
         <aside class="side">
           <section v-if="step !== 'done'" class="card preview">
             <p class="kicker">{{ t.previewKicker }}</p>
-            <h2>{{ t.previewTitle }}</h2>
+            <div class="preview-leads">
+              <p class="preview-lead">{{ t.securityLead1 }}</p>
+              <p
+                class="preview-lead notice-emphasis"
+                v-html="t.securityLead2"
+              ></p>
+            </div>
             <div class="notice">
               <strong>{{ t.securityTitle }}</strong>
-              <p>{{ t.securityBody }}</p>
+              <ol class="protocol-points">
+                <li v-html="t.securityPoint1"></li>
+                <li>{{ t.securityPoint2 }}</li>
+                <li>{{ t.securityPoint3 }}</li>
+              </ol>
               <strong>{{ t.compatTitle }}</strong>
               <p>{{ t.compatBody }}</p>
               <strong>{{ t.protocolTitle }}</strong>
               <p>{{ t.protocolBody }}</p>
             </div>
             <div class="roadmap">
-              <p class="future-label">{{ t.agentTitle }}</p>
+              <p class="future-label">{{ t.futureTitle }}</p>
               <ul class="future">
-                <li>{{ t.agentTip1 }}</li>
-                <li>{{ t.agentTip2 }}</li>
-                <li>{{ t.agentTip3 }}</li>
+                <li>{{ t.futureLocal }}</li>
               </ul>
             </div>
           </section>
@@ -819,10 +923,111 @@ onUnmounted(() => clearInterval(progressTimer));
             <div v-if="highlightDownload" class="side-download-tip">
               <strong>{{ t.nextDownload }}</strong>
             </div>
-            <ul class="future side-tips">
-              <li>{{ t.agentTip1 }}</li>
-              <li>{{ t.protocolBody }}</li>
-            </ul>
+            <p class="muted next-tip-line">{{ t.nextTip1 }}</p>
+            <div
+              class="intent-list"
+              role="radiogroup"
+              :aria-label="t.nextTitle"
+            >
+              <button
+                type="button"
+                :class="{ on: intent === 'useful' }"
+                role="radio"
+                :aria-checked="intent === 'useful'"
+                @click="openIntent('useful')"
+              >
+                <strong>{{ t.usefulTitle }}</strong>
+                <small>{{ t.usefulDesc }}</small>
+              </button>
+              <button
+                type="button"
+                :class="{ on: intent === 'feedback' }"
+                role="radio"
+                :aria-checked="intent === 'feedback'"
+                @click="openIntent('feedback')"
+              >
+                <strong>{{ t.feedbackTitle }}</strong>
+                <small>{{ t.feedbackDesc }}</small>
+              </button>
+              <button
+                type="button"
+                :class="{ on: intent === 'partner' }"
+                role="radio"
+                :aria-checked="intent === 'partner'"
+                @click="openIntent('partner')"
+              >
+                <strong>{{ t.partnerTitle }}</strong>
+                <small>{{ t.partnerDesc }}</small>
+              </button>
+            </div>
+
+            <form
+              v-if="intent && intentSent !== intent"
+              class="intent-form"
+              @submit.prevent="submitIntent"
+            >
+              <div v-if="intent === 'partner'" class="kinds">
+                <label>
+                  <input v-model="partnerKind" type="radio" value="consult" />
+                  {{ t.intentConsult }}
+                </label>
+                <label>
+                  <input v-model="partnerKind" type="radio" value="partner" />
+                  {{ t.intentPartner }}
+                </label>
+                <label>
+                  <input v-model="partnerKind" type="radio" value="invest" />
+                  {{ t.intentInvest }}
+                </label>
+              </div>
+              <label v-if="intent === 'partner'" class="field">
+                <span>{{ t.personName }}</span>
+                <input v-model="person" required type="text" />
+              </label>
+              <label v-if="intent === 'partner'" class="field">
+                <span>{{ t.org }}</span>
+                <input v-model="org" type="text" />
+              </label>
+              <label v-if="intent !== 'useful'" class="field">
+                <span>{{ t.contact }}</span>
+                <input
+                  v-model="contact"
+                  :required="intent === 'partner'"
+                  type="text"
+                />
+              </label>
+              <label class="field">
+                <span>{{ intent === "feedback" ? t.problem : t.note }}</span>
+                <textarea
+                  v-model="note"
+                  :required="intent === 'feedback'"
+                  rows="4"
+                />
+              </label>
+              <button class="btn primary" type="submit">{{ t.send }}</button>
+              <p v-if="intentHint" class="banner">{{ intentHint }}</p>
+            </form>
+
+            <p v-if="intentSent === intent && intent" class="sent">
+              {{
+                intent === "feedback"
+                  ? t.sentFeedback
+                  : intent === "useful"
+                    ? t.sentUseful
+                    : t.sentPartner
+              }}
+            </p>
+
+            <div class="contact-card">
+              <strong>{{ t.contactTitle }}</strong>
+              <a :href="`mailto:${publicEmail}`">{{ publicEmail }}</a>
+              <span class="muted">{{ t.contactEmailHint }}</span>
+              <details class="wechat">
+                <summary>{{ t.contactWechat }}</summary>
+                <img :src="wechatQrUrl" :alt="t.scanWechat" />
+                <small>{{ t.scanWechat }}</small>
+              </details>
+            </div>
           </section>
         </aside>
       </div>
@@ -972,10 +1177,17 @@ h2 {
   flex-direction: column;
   gap: 10px;
 }
-.preview > h2 {
+.preview-leads {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.preview-lead {
+  margin: 0;
   font-size: 13px;
   font-weight: 500;
   line-height: 1.55;
+  color: #1d1d1f;
 }
 .kicker {
   margin: 0;
@@ -990,10 +1202,29 @@ h2 {
   padding: 10px 12px;
   background: rgba(201, 52, 0, 0.05);
 }
+.protocol-points {
+  margin: 4px 0 10px;
+  padding-left: 18px;
+  font-size: 12px;
+  line-height: 1.55;
+  color: #3a3a3c;
+}
+.protocol-points li + li {
+  margin-top: 6px;
+}
+.notice-emphasis :deep(strong) {
+  font-weight: 600;
+}
+.protocol-points :deep(strong) {
+  font-weight: 600;
+}
 .notice strong {
   display: block;
   font-size: 12px;
   font-weight: 600;
+}
+.notice-head + p {
+  margin-top: 6px;
 }
 .notice strong + p {
   margin-top: 2px;
@@ -1134,6 +1365,13 @@ h2 {
   gap: 10px;
   flex-wrap: wrap;
   background: var(--fv-surface);
+}
+.stage-footer-disabled-wrap {
+  display: inline-flex;
+  cursor: not-allowed;
+}
+.stage-footer-disabled-wrap .btn:disabled {
+  pointer-events: none;
 }
 .next {
   display: flex;
@@ -1344,6 +1582,41 @@ h2 {
   background: rgba(36, 138, 61, 0.12);
   border: 1px solid rgba(36, 138, 61, 0.25);
 }
+.work-badge {
+  flex: none;
+  width: 48px;
+  height: 48px;
+  border-radius: 14px;
+  display: grid;
+  place-items: center;
+  color: var(--fv-accent);
+  background: rgba(0, 113, 227, 0.1);
+  border: 1px solid rgba(0, 113, 227, 0.22);
+}
+.work-badge-settings {
+  width: 44px;
+  height: 44px;
+  border-radius: 12px;
+}
+.done-hero-compact {
+  padding-top: 0;
+}
+.work-upload {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.parse-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.file-list-static li {
+  cursor: default;
+}
+.file-list-static li:hover {
+  background: transparent;
+}
 .done-hero-text h2 {
   margin: 0 0 4px;
 }
@@ -1507,11 +1780,96 @@ textarea.source-preview.done-preview {
   color: var(--fv-accent);
   font-weight: 600;
 }
-.side-tips li {
-  font-weight: 500;
+.next-tip-line {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+}
+.intent-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.intent-list button {
+  text-align: left;
+  border: 1px solid var(--fv-line);
+  background: #fff;
+  border-radius: 12px;
+  padding: 12px;
+  cursor: pointer;
+}
+.intent-list button.on {
+  border-color: var(--fv-accent);
+  background: rgba(0, 113, 227, 0.05);
+}
+.intent-list small {
+  display: block;
+  margin-top: 4px;
   font-size: 12px;
-  border-color: var(--fv-line);
-  background: #fafafa;
+  font-weight: 400;
+  line-height: 1.45;
+  color: var(--fv-muted);
+}
+.intent-form,
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.field span {
+  font-size: 13px;
+  color: var(--fv-muted);
+}
+.field input,
+.field textarea {
+  border: 1px solid var(--fv-line);
+  border-radius: 10px;
+  padding: 8px 10px;
+  background: #fff;
+}
+.kinds {
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+  font-size: 14px;
+}
+.sent {
+  margin: 0;
+  line-height: 1.5;
+}
+.contact-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 4px;
+  padding-top: 14px;
+  border-top: 1px solid var(--fv-line);
+}
+.contact-card a {
+  color: var(--fv-accent);
+  text-decoration: none;
+}
+.contact-card a:hover {
+  text-decoration: underline;
+}
+.wechat {
+  margin-top: 4px;
+}
+.wechat summary {
+  cursor: pointer;
+  color: var(--fv-accent);
+  font-size: 13px;
+}
+.wechat img {
+  display: block;
+  width: min(220px, 100%);
+  margin-top: 8px;
+  border-radius: 8px;
+}
+.done-side {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
 }
 .btn-pulse {
   animation: btn-pulse 1.6s ease-in-out infinite;

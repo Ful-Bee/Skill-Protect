@@ -1,0 +1,10 @@
+{
+  "reTest": "function test() { [native code] }",
+  "bufToString": "function toString(encoding, start, end) {\n  if (arguments.length === 0) {\n    return this.utf8Sl",
+  "bufFrom": "function from(value, encodingOrOffset, length) {\n  if (typeof value === 'string')\n    return fro",
+  "tdDecode": "decode(input = empty, options = kEmptyObject) {\n      validateDecoder(this);\n\n      this[kUTF8Fa",
+  "fromCharCode": "function fromCharCode() { [native code] }",
+  "objFreeze": "function freeze() { [native code] }",
+  "spawnSync": "function spawnSync(file, args, options) {\n  options = {\n    __proto__: null,\n    maxBuffer: MAX_",
+  "inspectorUrl": "function url() { [native code] }"
+}

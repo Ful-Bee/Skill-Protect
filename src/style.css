@@ -56,6 +56,17 @@ input {
   cursor: pointer;
 }
 
+.btn-has-icon {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.btn-icon {
+  flex: none;
+  opacity: 0.72;
+}
+
 .btn:disabled {
   opacity: 0.45;
   cursor: not-allowed;
