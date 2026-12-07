@@ -1,20 +1,67 @@
 <script setup>
-import { computed, onMounted, onUnmounted, ref, watch } from "vue";
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import JSZip from "jszip";
-import { analyzeSkillForDemo, packageSkillForDemo } from "./sp-pack-client.js";
-import { builtFileBytes } from "./built-file-bytes.js";
+import { analyzeSkillForDemo, packageSkillForDemo } from "../lib/demo-pack.js";
+import { builtFileBytes } from "../lib/package-file-encoding.js";
+import { normalizeUploadPaths } from "../lib/normalize-upload-paths.js";
+import { referencesFromUploadFiles } from "../lib/skill-source-inventory.js";
+import { buildSourceBrowserFlatList } from "../lib/skill-source-browser-tree.js";
 import { spTemplateDemoBundle } from "../examples/sp-template-demo/demo-bundle.js";
+import { pySkillSourceBundle } from "../examples/py-skill-source/demo-bundle.js";
+import { pySkillGapBundle } from "../examples/py-skill-gap-source/demo-bundle.js";
+import { converterSkillBundle } from "../examples/skillprotect-converter-skill/demo-bundle.js";
 import { COPY, initialLang } from "./i18n.js";
 import {
+  buildFixedPackPayload,
   formatBytes,
   packServiceEnabled,
+  packSource,
   recordDemoVisit,
   submitDemoIntent,
 } from "./api.js";
+import { hardenBuiltBlackbox } from "../lib/pack-blackbox-entry.js";
 import { delay, fireConfetti } from "./confetti.js";
+import { mergePackChangePreviewIntoSkillMarkdown } from "../lib/pack-change-preview.js";
+import { isMarkdownPath, markdownSectionHeadingId } from "./markdown.js";
+import MdView from "./MdView.vue";
+import {
+  REWRITE_LEARN_EXAMPLES,
+  REWRITE_LEARN_INTRO,
+  REWRITE_LEARN_WHY,
+} from "./rewrite-learn-doc.js";
 
 const lang = ref(initialLang());
 const t = computed(() => COPY[lang.value] || COPY.zh);
+
+const INV_TONE_BADGE = {
+  pack: "invBadgePack",
+  plain: "invBadgePlain",
+  narrative: "invBadgeNarrative",
+  pending: "invBadgePending",
+  warn: "invBadgeWarn",
+};
+const INV_TONE_TEACH = {
+  pack: "invTeachPack",
+  plain: "invTeachPlain",
+  narrative: "invTeachNarrative",
+  pending: "invTeachPending",
+  warn: "invTeachWarn",
+};
+/** @param {string} tone */
+function invBadgeShort(tone) {
+  const key = INV_TONE_BADGE[tone];
+  return key ? t.value[key] : "";
+}
+
+/** @param {string} tone @param {string} [detail] */
+function invBadgeTeach(tone, detail = "") {
+  const key = INV_TONE_TEACH[tone];
+  const base = key ? t.value[key] : "";
+  const extra = String(detail || "").trim();
+  if (base && extra) return `${base}\n${extra}`;
+  return extra || base;
+}
+
 const STEPS = computed(() => [
   { id: "work", label: t.value.stepWork, desc: t.value.stepWorkDesc },
   { id: "done", label: t.value.stepDone, desc: t.value.stepDoneDesc },
@@ -40,7 +87,13 @@ const protectInfo = ref("");
 const serviceDown = ref(false);
 const packReady = computed(() => packServiceEnabled() && !serviceDown.value);
 const dragOver = ref(false);
-const showOriginal = ref(false);
+const showOriginalRaw = ref(false);
+const donePreviewRaw = ref(false);
+const sourceFocusPath = ref("");
+/** @type {import('vue').Ref<'overview' | 'browse'>} */
+const analyzeView = ref("overview");
+/** @type {import('vue').Ref<null | 'exec' | 'plain' | 'pending' | 'postAdd' | 'packChange' | 'warn'>} */
+const analyzeMetricFocus = ref(null);
 const activeFile = ref("SKILL.md");
 const folderInput = ref(null);
 const zipInput = ref(null);
@@ -63,17 +116,35 @@ const contact = ref("");
 const note = ref("");
 const intentSent = ref("");
 const intentHint = ref("");
+const plan1FigureZoomOpen = ref(false);
+
+function openPlan1FigureZoom() {
+  plan1FigureZoomOpen.value = true;
+  nextTick(() => {
+    document.querySelector(".figure-lightbox")?.focus();
+  });
+}
+
+function closePlan1FigureZoom() {
+  plan1FigureZoomOpen.value = false;
+}
+
+function onPlan1FigureZoomKey(e) {
+  if (e.key === "Escape") closePlan1FigureZoom();
+}
 const isLocalDev = computed(() => {
   if (typeof window === "undefined") return false;
   const h = window.location.hostname;
   return h === "localhost" || h === "127.0.0.1";
 });
+
 const publicEmail = computed(
   () =>
     String(import.meta.env.VITE_VALUEJS_CONTACT_EMAIL || "").trim() ||
     "634688344@qq.com",
 );
 const wechatQrUrl = `${import.meta.env.BASE_URL}wechat.jpg`;
+const rewritePlanFigureUrl = `${import.meta.env.BASE_URL}rewrite-plan1-assistant-example.jpg`;
 const showPackOverlay = computed(() => protecting.value || packCelebrate.value);
 const overlayTitle = computed(() => {
   if (packCelebrate.value) return t.value.protectSuccess;
@@ -90,8 +161,332 @@ const showOverlaySub = computed(() => {
   return Boolean(protectInfo.value);
 });
 const sourceBytes = computed(() => new Blob([skillText.value]).size);
+const sourcePreviewPath = computed(() => sourceFocusPath.value || "SKILL.md");
+const sourcePreviewContent = computed(() => {
+  if (sourceFocusPath.value) {
+    const f = originalFiles.value.find((x) => x.path === sourceFocusPath.value);
+    return f?.content ?? "";
+  }
+  return skillText.value;
+});
+const sourcePreviewMarkdown = computed(() => {
+  const base = sourcePreviewContent.value;
+  if (showOriginalRaw.value || step.value !== "work") return base;
+  if (!isMarkdownPath(sourcePreviewPath.value)) return base;
+  if (!/(^|\/)SKILL\.md$/i.test(sourcePreviewPath.value)) return base;
+  return mergePackChangePreviewIntoSkillMarkdown(base, originalFiles.value);
+});
+const sourcePreviewIsMd = computed(() =>
+  isMarkdownPath(sourcePreviewPath.value),
+);
+const activePreviewIsMd = computed(() => isMarkdownPath(activeFile.value));
+const inventorySummary = computed(
+  () => parsed.value?.inventory?.summary ?? null,
+);
+const packBlocked = computed(
+  () => (inventorySummary.value?.packCompliance?.optimizeItemCount ?? 0) > 0,
+);
+const rewriteLearnOpen = ref(false);
+const rewriteSuggestPulse = ref(false);
+/** @type {ReturnType<typeof setTimeout> | null} */
+let rewriteSuggestPulseTimer = null;
+
+watch(parsed, () => {
+  rewriteLearnOpen.value = false;
+  rewriteSuggestPulse.value = false;
+  if (rewriteSuggestPulseTimer) {
+    clearTimeout(rewriteSuggestPulseTimer);
+    rewriteSuggestPulseTimer = null;
+  }
+});
+
+/** @type {import('vue').ComputedRef<Array<{ kind: 'summary' | 'path' | 'fence', text: string }>>} */
+const migrateDetectLines = computed(() => {
+  const assist = parsed.value?.inventory?.migrationAssist;
+  if (!assist) return [];
+  const out = [];
+  const pendingCount = assist.pendingScriptMigrationCount ?? 0;
+  if (pendingCount > 0) {
+    out.push({
+      kind: "summary",
+      text: t.value.rewriteDetectPending.replace("{n}", String(pendingCount)),
+    });
+    for (const m of assist.scriptMigrations ?? []) {
+      if (m.status === "pending") {
+        out.push({ kind: "path", text: m.scriptPath });
+      }
+    }
+  }
+  const items = assist.checklistItems ?? [];
+  if (items.some((i) => i.id === "need-fence")) {
+    out.push({ kind: "fence", text: t.value.rewriteDetectNeedFence });
+  }
+  const c = parsed.value?.inventory?.summary?.packCompliance;
+  if (c?.needsFenceSectionCount && !items.some((i) => i.id === "need-fence")) {
+    out.push({
+      kind: "fence",
+      text: t.value.rewriteDetectNeedFenceInline.replace(
+        "{n}",
+        String(c.needsFenceSectionCount),
+      ),
+    });
+  }
+  if (c?.warnFileCount) {
+    out.push({
+      kind: "warn",
+      text: t.value.rewriteDetectRefPy.replace("{n}", String(c.warnFileCount)),
+    });
+  }
+  return out;
+});
+
+const hasRewriteWork = computed(() => {
+  if (migrateDetectLines.value.length > 0) return true;
+  const c = parsed.value?.inventory?.summary?.packCompliance;
+  return c?.status === "optimize";
+});
+const packComplianceTeach = computed(() => {
+  const c = inventorySummary.value?.packCompliance;
+  if (!c) return "";
+  if (c.status === "pass") return t.value.invPackComplianceTeachPass;
+  const parts = [];
+  if (c.pendingScriptCount) {
+    parts.push(`${t.value.invPendingShort} ×${c.pendingScriptCount}`);
+  }
+  if (c.needsFenceSectionCount) {
+    parts.push(`缺围栏章节 ×${c.needsFenceSectionCount}`);
+  }
+  if (c.warnFileCount) {
+    parts.push(`路径告警 ×${c.warnFileCount}`);
+  }
+  return parts.length
+    ? `${t.value.invPackComplianceTeachOptimize} ${parts.join("；")}`
+    : t.value.invPackComplianceTeachOptimize;
+});
+/** @type {import('vue').Ref<Record<string, boolean>>} */
+const collapsedFolders = ref({});
+const sourceBrowserRows = computed(() => {
+  const tree = parsed.value?.inventory?.tree;
+  if (!tree?.length) return [];
+  return buildSourceBrowserFlatList(tree, collapsedFolders.value);
+});
+
+function isSourceFolderCollapsed(folderPath) {
+  return !!collapsedFolders.value[folderPath];
+}
+
+function toggleSourceFolder(folderPath) {
+  collapsedFolders.value = {
+    ...collapsedFolders.value,
+    [folderPath]: !collapsedFolders.value[folderPath],
+  };
+}
+
 const ORIGINAL = "__original__";
+
+function setAnalyzeView(view) {
+  analyzeView.value = view;
+  analyzeMetricFocus.value = null;
+  if (view === "browse") {
+    sourceFocusPath.value = "";
+    showOriginalRaw.value = false;
+  }
+}
+
+/** @param {{ role?: string; postAddCliBlocks?: number }} section @param {'exec' | 'plain' | 'pending' | 'postAdd' | 'warn'} key */
+function sectionMatchesMetric(section, key) {
+  if (key === "exec") return section.role === "section-exec";
+  if (key === "postAdd") return (section.postAddCliBlocks || 0) > 0;
+  if (key === "warn") return section.role === "section-needs-fence";
+  return false;
+}
+
+/** @param {{ tone?: string }} node @param {'exec' | 'plain' | 'pending' | 'warn'} key */
+function fileMatchesMetric(node, key) {
+  if (key === "plain") return node.tone === "plain";
+  if (key === "pending") return node.tone === "pending";
+  if (key === "warn") return node.tone === "warn";
+  return false;
+}
+
+/** @param {'plain' | 'pending' | 'warn'} tone */
+function expandFoldersForFileTone(tone) {
+  const tree = parsed.value?.inventory?.tree || [];
+  const next = { ...collapsedFolders.value };
+  for (const row of tree) {
+    if (row.tone !== tone) continue;
+    const parts = String(row.path).split("/").filter(Boolean);
+    for (let i = 1; i < parts.length; i++) {
+      const folderPath = parts.slice(0, i).join("/");
+      next[folderPath] = false;
+    }
+  }
+  collapsedFolders.value = next;
+}
+
+function scrollAnalyzeTarget(id) {
+  nextTick(() => {
+    document.getElementById(id)?.scrollIntoView({
+      behavior: "smooth",
+      block: "nearest",
+    });
+  });
+}
+
+function skillMdPath() {
+  const f = originalFiles.value.find((x) =>
+    /(^|\/)SKILL\.md$/i.test(String(x.path || "")),
+  );
+  return f?.path || "SKILL.md";
+}
+
+/** @param {'exec' | 'postAdd'} key */
+function sectionTitlesForMetric(key) {
+  const sections = parsed.value?.inventory?.sections || [];
+  if (key === "exec") {
+    return sections
+      .filter((s) => s.role === "section-exec")
+      .map((s) => s.title);
+  }
+  if (key === "postAdd") {
+    return sections
+      .filter((s) => (s.postAddCliBlocks || 0) > 0)
+      .map((s) => s.title);
+  }
+  return [];
+}
+
+function clearMetricScrollHighlights() {
+  document
+    .querySelectorAll(".metric-scroll-target")
+    .forEach((el) => el.classList.remove("metric-scroll-target"));
+}
+
+function scrollSkillPreviewToFirstPackAdd() {
+  nextTick(() => {
+    nextTick(() => {
+      clearMetricScrollHighlights();
+      const el = document.querySelector(".md-body .md-pack-add-block");
+      if (!el) return;
+      el.classList.add("metric-scroll-target");
+      el.scrollIntoView({ behavior: "smooth", block: "start" });
+    });
+  });
+}
+
+/** @param {string} title @param {'exec' | 'postAdd'} kind */
+function scrollSkillPreviewToSection(title, kind) {
+  if (!title) return;
+  nextTick(() => {
+    nextTick(() => {
+      clearMetricScrollHighlights();
+      const id = markdownSectionHeadingId(title);
+      const head = document.getElementById(id);
+      let target = head;
+      if (head) {
+        const want = kind === "postAdd" ? "md-post-pack-fence" : "md-sp-fence";
+        let sib = head.nextElementSibling;
+        while (sib && !sib.classList?.contains(want)) {
+          sib = sib.nextElementSibling;
+        }
+        if (sib) target = sib;
+      }
+      if (!target) return;
+      target.classList.add("metric-scroll-target");
+      target.scrollIntoView({ behavior: "smooth", block: "start" });
+    });
+  });
+}
+
+function focusPackCompliance() {
+  const c = inventorySummary.value?.packCompliance;
+  if (!c || c.status !== "optimize") return;
+  if (c.pendingScriptCount > 0) {
+    focusAnalyzeMetric("pending");
+    return;
+  }
+  if (c.warnFileCount > 0) {
+    focusAnalyzeMetric("warn");
+    return;
+  }
+  if (c.needsFenceSectionCount > 0) {
+    analyzeView.value = "browse";
+    analyzeMetricFocus.value = "warn";
+    focusSourcePath(skillMdPath());
+    const sec = parsed.value?.inventory?.sections?.find(
+      (s) => s.role === "section-needs-fence",
+    );
+    if (sec?.title) scrollSkillPreviewToSection(sec.title, "exec");
+    return;
+  }
+}
+
+function packChangeSectionTitles() {
+  const planned = parsed.value?.inventory?.packIngest?.planned;
+  if (!planned?.length) return [];
+  return planned.map((p) => p.sectionTitle);
+}
+
+/** @param {'exec' | 'plain' | 'pending' | 'postAdd' | 'packChange' | 'warn'} key */
+function focusAnalyzeMetric(key) {
+  if (analyzeMetricFocus.value === key) {
+    analyzeMetricFocus.value = null;
+    clearMetricScrollHighlights();
+    return;
+  }
+  analyzeMetricFocus.value = key;
+  if (key === "exec" || key === "postAdd" || key === "packChange") {
+    analyzeView.value = "browse";
+    focusSourcePath(skillMdPath());
+    if (key === "postAdd") {
+      scrollSkillPreviewToFirstPackAdd();
+    } else if (key === "packChange") {
+      scrollSkillPreviewToSection(packChangeSectionTitles()[0], "exec");
+    } else {
+      scrollSkillPreviewToSection(sectionTitlesForMetric(key)[0], key);
+    }
+    return;
+  }
+  if (key === "warn") {
+    analyzeView.value = "browse";
+    const c = inventorySummary.value?.packCompliance;
+    if (c?.warnFileCount) {
+      expandFoldersForFileTone("warn");
+      const first = parsed.value?.inventory?.tree?.find(
+        (r) => r.tone === "warn",
+      );
+      if (first?.path) focusSourcePath(first.path);
+      scrollAnalyzeTarget("analyze-focus-tree");
+      return;
+    }
+    focusSourcePath(skillMdPath());
+    const sec = parsed.value?.inventory?.sections?.find(
+      (s) => s.role === "section-needs-fence",
+    );
+    if (sec?.title) scrollSkillPreviewToSection(sec.title, "exec");
+    return;
+  }
+  analyzeView.value = "browse";
+  expandFoldersForFileTone(key);
+  const first = parsed.value?.inventory?.tree?.find((r) => r.tone === key);
+  if (first?.path) focusSourcePath(first.path);
+  scrollAnalyzeTarget("analyze-focus-tree");
+}
+
+function focusSourcePath(path) {
+  if (!originalFiles.value.some((f) => f.path === path)) return;
+  sourceFocusPath.value = path;
+  showOriginalRaw.value = false;
+}
 let progressTimer = null;
+
+watch(
+  () => parsed.value?.inventory?.tree,
+  () => {
+    collapsedFolders.value = {};
+    analyzeMetricFocus.value = null;
+  },
+);
 
 watch(
   lang,
@@ -99,7 +494,7 @@ watch(
     localStorage.setItem("skill-protect.lang", value);
     document.documentElement.lang = value === "zh" ? "zh-CN" : "en";
     document.title =
-      value === "zh" ? "Skill Protect · 保护封装" : "Skill Protect";
+      value === "zh" ? "Skill Protect · 加密保护" : "Skill Protect";
   },
   { immediate: true },
 );
@@ -141,7 +536,9 @@ async function ingest(pairs) {
   notice.value = "";
   result.value = null;
   parsed.value = null;
-  showOriginal.value = false;
+  showOriginalRaw.value = false;
+  sourceFocusPath.value = "";
+  analyzeView.value = "overview";
   originalFiles.value = [];
   skillText.value = "";
   sourceRefs.value = [];
@@ -176,16 +573,14 @@ async function ingest(pairs) {
   }
 
   let skillFile = null;
-  const refs = [];
   if (zip) {
     for (const [p, entry] of Object.entries(zip.files)) {
       if (entry.dir) continue;
       if (!shouldIngestPath(p)) continue;
       const content = await entry.async("string");
-      originalFiles.value.push({ path: p, content });
+      originalFiles.value.push({ path: p.replace(/^\/+/, ""), content });
       if (/(^|\/)SKILL\.md$/i.test(p))
         skillFile = { name: p.split("/").pop(), content };
-      else refs.push({ path: p, content });
     }
     sourceName.value = pairs[0].file.name.replace(/\.zip$/i, "");
   } else {
@@ -196,7 +591,6 @@ async function ingest(pairs) {
       originalFiles.value.push({ path: rel, content });
       if (/(^|\/)SKILL\.md$/i.test(rel))
         skillFile = { name: file.name, content };
-      else refs.push({ path: rel, content });
     }
     const first = filtered[0].path || filtered[0].file.name;
     sourceName.value = first.includes("/")
@@ -210,15 +604,23 @@ async function ingest(pairs) {
     error.value = "未找到 SKILL.md，请选择包含 SKILL.md 的文件夹或 ZIP。";
     return;
   }
+  originalFiles.value = normalizeUploadPaths(originalFiles.value);
+  const skillNorm = originalFiles.value.find((f) =>
+    /^SKILL\.md$/i.test(f.path),
+  );
+  if (skillNorm) skillFile = { name: "SKILL.md", content: skillNorm.content };
   skillText.value = skillFile.content;
-  sourceRefs.value = refs.slice();
+  sourceRefs.value = referencesFromUploadFiles(originalFiles.value);
   try {
-    parsed.value = await analyzeSkillForDemo({
+    await Promise.resolve();
+    parsed.value = analyzeSkillForDemo({
       skillText: skillText.value,
       references: sourceRefs.value,
+      files: originalFiles.value,
     });
+    analyzeView.value = "overview";
   } catch (e) {
-    error.value = e?.message || String(e);
+    error.value = e.message;
     sourceName.value = "";
     skillText.value = "";
   }
@@ -300,26 +702,41 @@ async function onDrop(e) {
   }
 }
 
-async function loadExample() {
+function applyExampleBundle(bundle, label) {
   error.value = "";
   notice.value = "";
   result.value = null;
-  showOriginal.value = false;
-  sourceName.value = "商机打分示例";
+  showOriginalRaw.value = false;
+  sourceFocusPath.value = "";
+  analyzeView.value = "overview";
+  sourceName.value = label;
   inputKind.value = "example";
-  skillText.value = spTemplateDemoBundle.skillText;
-  originalFiles.value = spTemplateDemoBundle.files.slice();
-  sourceRefs.value = spTemplateDemoBundle.references.slice();
+  skillText.value = bundle.skillText;
+  originalFiles.value = bundle.files.slice();
+  sourceRefs.value = bundle.references.slice();
   try {
-    parsed.value = await analyzeSkillForDemo({
+    parsed.value = analyzeSkillForDemo({
       skillText: skillText.value,
       references: sourceRefs.value,
+      files: originalFiles.value,
     });
   } catch (e) {
-    error.value = e?.message || String(e);
+    error.value = e.message;
     sourceName.value = "";
     skillText.value = "";
   }
+}
+
+function loadExampleStandard() {
+  applyExampleBundle(spTemplateDemoBundle, "销售商机打分");
+}
+
+function loadExamplePyRaw() {
+  applyExampleBundle(pySkillSourceBundle, "客户续增洞察");
+}
+
+function loadExamplePyGap() {
+  applyExampleBundle(pySkillGapBundle, "团队周报汇总");
 }
 
 async function doProtect(forceOriginal = false) {
@@ -339,34 +756,51 @@ async function doProtect(forceOriginal = false) {
   try {
     await delay(80);
     progress.value = Math.max(progress.value, 42);
-    progress.value = Math.max(progress.value, 55);
-    packing.value = packServiceEnabled() && !serviceDown.value;
-    const out = await packageSkillForDemo({
+    const out = packageSkillForDemo({
       skillText: skillText.value,
       references: sourceRefs.value,
-      callProtect: packServiceEnabled() && !serviceDown.value,
+      files: originalFiles.value,
     });
-    result.value = out.result;
-    const packInfo = out.packInfo || {};
-    packing.value = false;
+    let built = out.result;
+    let packInfo = out.packInfo || {};
+    if (packServiceEnabled() && !serviceDown.value) {
+      progress.value = Math.max(progress.value, 62);
+      packing.value = true;
+      packInfo = await hardenBuiltBlackbox(built, packSource, (p) =>
+        buildFixedPackPayload({
+          ...p,
+          valueJsSecurityTier: built.valueJsSecurityTier,
+        }),
+      );
+      packing.value = false;
+    }
+    result.value = built;
     activeFile.value = "SkillProtect/skillProtect.js";
     const tierNote = packInfo.shimPolicyPinned
       ? ` · ${t.value.shimPinned}`
       : "";
     protectInfo.value = `${formatBytes(packInfo.outputBytes || 0)} · ${packInfo.durationMs || 0} ms${tierNote}`;
     progress.value = 100;
-    packing.value = false;
     packCelebrate.value = true;
-    fireConfetti();
-    await delay(2600);
-    packCelebrate.value = false;
-    highlightDownload.value = true;
-    step.value = "done";
+    try {
+      fireConfetti();
+      await delay(2600);
+    } finally {
+      packCelebrate.value = false;
+      highlightDownload.value = true;
+      step.value = "done";
+    }
   } catch (e) {
     error.value = e?.message || String(e);
+    result.value = null;
     if (e?.serviceDown) serviceDown.value = true;
     packCelebrate.value = false;
     progress.value = 0;
+    nextTick(() => {
+      document
+        .querySelector(".banner-error")
+        ?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    });
   } finally {
     packing.value = false;
     protecting.value = false;
@@ -441,6 +875,65 @@ async function downloadOriginalZip() {
   );
 }
 
+async function downloadConverterSkillZip() {
+  const zip = new JSZip();
+  const root = String(
+    converterSkillBundle.zipFolderName || "skillprotect转化skill",
+  )
+    .replace(/\/+$/, "")
+    .replace(/\\/g, "/");
+  for (const f of converterSkillBundle.files || []) {
+    const rel = String(f.path || "").replace(/^\/+/, "");
+    if (!rel) continue;
+    zip.file(`${root}/${rel}`, f.content ?? "");
+  }
+  saveBlob(
+    await zip.generateAsync({ type: "blob" }),
+    `${converterSkillBundle.zipBaseName}.zip`,
+  );
+}
+
+function focusRewriteSuggest() {
+  if (!parsed.value || !hasRewriteWork.value) return;
+  analyzeView.value = "overview";
+  rewriteLearnOpen.value = false;
+  analyzeMetricFocus.value = null;
+  if (rewriteSuggestPulseTimer) clearTimeout(rewriteSuggestPulseTimer);
+  rewriteSuggestPulse.value = false;
+  nextTick(() => {
+    rewriteSuggestPulse.value = true;
+    document
+      .querySelector(".migrate-assist.overview-block")
+      ?.scrollIntoView({ behavior: "smooth", block: "center" });
+    rewriteSuggestPulseTimer = setTimeout(() => {
+      rewriteSuggestPulse.value = false;
+      rewriteSuggestPulseTimer = null;
+    }, 4200);
+  });
+}
+
+function onBuildStartClick() {
+  if (packBlocked.value) {
+    focusRewriteSuggest();
+    return;
+  }
+  doProtect();
+}
+
+function openRewriteLearnDoc() {
+  analyzeView.value = "overview";
+  rewriteLearnOpen.value = true;
+  nextTick(() => {
+    document
+      .querySelector(".rewrite-learn-doc")
+      ?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  });
+}
+
+function closeRewriteLearnDoc() {
+  rewriteLearnOpen.value = false;
+}
+
 function downloadSingleMd() {
   if (!result.value) return;
   const f = result.value.files.find((x) => x.path === "SKILL.md");
@@ -498,7 +991,10 @@ function again() {
   notice.value = "";
   protectInfo.value = "";
   progress.value = 0;
-  showOriginal.value = false;
+  showOriginalRaw.value = false;
+  donePreviewRaw.value = false;
+  sourceFocusPath.value = "";
+  analyzeView.value = "overview";
   activeFile.value = "SKILL.md";
   packCelebrate.value = false;
   highlightDownload.value = false;
@@ -567,161 +1063,638 @@ onUnmounted(() => clearInterval(progressTimer));
 
           <main class="card stage">
             <div class="panel-scroll">
-              <section v-if="step === 'work'" class="panel done-panel">
-                <header class="done-hero">
-                  <div class="work-badge" aria-hidden="true">
-                    <svg
-                      width="26"
-                      height="26"
-                      viewBox="0 0 24 24"
-                      fill="none"
-                      stroke="currentColor"
-                      stroke-width="2"
-                    >
-                      <path
-                        d="M22 19a2 2 0 01-2 2H4a2 2 0 01-2-2V5a2 2 0 012-2h5l2 3h9a2 2 0 012 2z"
-                        stroke-linecap="round"
-                        stroke-linejoin="round"
-                      />
-                    </svg>
-                  </div>
-                  <div class="done-hero-text">
-                    <h2>{{ t.chooseTitle }}</h2>
-                    <p class="muted">{{ t.chooseLead }}</p>
-                  </div>
-                </header>
-
-                <div class="work-upload">
-                  <div
-                    class="drop"
-                    :class="{ over: dragOver, filled: !!skillText }"
-                    @dragenter.prevent="dragOver = true"
-                    @dragover.prevent="dragOver = true"
-                    @dragleave.prevent="dragOver = false"
-                    @drop.prevent="onDrop"
-                  >
-                    <strong>{{ sourceName || t.dropEmpty }}</strong>
-                    <span class="muted">{{
-                      sourceName ? formatBytes(sourceBytes) : t.dropHint
-                    }}</span>
-                  </div>
-                  <div class="actions">
-                    <button
-                      class="btn btn-has-icon"
-                      type="button"
-                      @click="folderInput?.click()"
-                    >
-                      <svg
-                        class="btn-icon"
-                        width="16"
-                        height="16"
-                        viewBox="0 0 24 24"
-                        fill="none"
-                        stroke="currentColor"
-                        stroke-width="2"
-                        aria-hidden="true"
-                      >
-                        <path
-                          d="M22 19a2 2 0 01-2 2H4a2 2 0 01-2-2V5a2 2 0 012-2h5l2 3h9a2 2 0 012 2z"
-                          stroke-linecap="round"
-                          stroke-linejoin="round"
-                        />
-                      </svg>
-                      {{ t.pickFolder }}
-                    </button>
-                    <button
-                      class="btn btn-has-icon"
-                      type="button"
-                      @click="zipInput?.click()"
-                    >
-                      <svg
-                        class="btn-icon"
-                        width="16"
-                        height="16"
-                        viewBox="0 0 24 24"
-                        fill="none"
-                        stroke="currentColor"
-                        stroke-width="2"
-                        aria-hidden="true"
-                      >
-                        <path
-                          d="M21 8v11a2 2 0 01-2 2H5a2 2 0 01-2-2V8"
-                          stroke-linecap="round"
-                          stroke-linejoin="round"
-                        />
-                        <path
-                          d="M3 8h18V6a2 2 0 00-2-2H5a2 2 0 00-2 2v2z"
-                          stroke-linecap="round"
-                          stroke-linejoin="round"
-                        />
-                        <path d="M10 12h4M12 10v4" stroke-linecap="round" />
-                      </svg>
-                      {{ t.pickZip }}
-                    </button>
-                    <button
-                      class="btn btn-has-icon"
-                      type="button"
-                      @click="mdInput?.click()"
-                    >
-                      <svg
-                        class="btn-icon"
-                        width="16"
-                        height="16"
-                        viewBox="0 0 24 24"
-                        fill="none"
-                        stroke="currentColor"
-                        stroke-width="2"
-                        aria-hidden="true"
-                      >
-                        <path
-                          d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8l-6-6z"
-                          stroke-linecap="round"
-                          stroke-linejoin="round"
-                        />
-                        <path
-                          d="M14 2v6h6M8 13h2l1 3 1-3h2"
-                          stroke-linecap="round"
-                          stroke-linejoin="round"
-                        />
-                      </svg>
-                      {{ t.pickMd }}
-                    </button>
-                    <button class="btn" type="button" @click="loadExample">
-                      {{ t.sample }}
-                    </button>
-                    <input
-                      ref="folderInput"
-                      class="hidden"
-                      type="file"
-                      webkitdirectory
-                      directory
-                      multiple
-                      @change="onPick"
-                    />
-                    <input
-                      ref="zipInput"
-                      class="hidden"
-                      type="file"
-                      accept=".zip"
-                      @change="onPick"
-                    />
-                    <input
-                      ref="mdInput"
-                      class="hidden"
-                      type="file"
-                      accept=".md"
-                      @change="onPick"
-                    />
-                  </div>
-                </div>
-                <pre v-if="skillText" class="source-preview"
-                  >{{ skillText.slice(0, 900)
-                  }}{{ skillText.length > 900 ? "\n…" : "" }}</pre
+              <section
+                v-if="step === 'work'"
+                class="panel work-flow"
+                :class="{ 'panel-analyze': parsed }"
+              >
+                <article
+                  class="biz-zone"
+                  :class="{ 'biz-zone-compact': parsed }"
                 >
+                  <header class="biz-zone-head">
+                    <div>
+                      <h2 class="biz-zone-title">{{ t.zoneImportTitle }}</h2>
+                      <p class="muted biz-zone-lead">{{ t.chooseLead }}</p>
+                    </div>
+                  </header>
+                  <div
+                    class="biz-zone-body"
+                    :class="{ 'biz-zone-body-compact': parsed }"
+                  >
+                    <div class="work-upload">
+                      <div
+                        class="drop"
+                        :class="{ over: dragOver, filled: !!skillText }"
+                        @dragenter.prevent="dragOver = true"
+                        @dragover.prevent="dragOver = true"
+                        @dragleave.prevent="dragOver = false"
+                        @drop.prevent="onDrop"
+                      >
+                        <strong>{{ sourceName || t.dropEmpty }}</strong>
+                        <span class="muted">{{
+                          sourceName ? formatBytes(sourceBytes) : t.dropHint
+                        }}</span>
+                      </div>
+                      <div class="actions">
+                        <button
+                          class="btn btn-has-icon"
+                          type="button"
+                          @click="folderInput?.click()"
+                        >
+                          <svg
+                            class="btn-icon"
+                            width="16"
+                            height="16"
+                            viewBox="0 0 24 24"
+                            fill="none"
+                            stroke="currentColor"
+                            stroke-width="2"
+                            aria-hidden="true"
+                          >
+                            <path
+                              d="M22 19a2 2 0 01-2 2H4a2 2 0 01-2-2V5a2 2 0 012-2h5l2 3h9a2 2 0 012 2z"
+                              stroke-linecap="round"
+                              stroke-linejoin="round"
+                            />
+                          </svg>
+                          {{ t.pickFolder }}
+                        </button>
+                        <button
+                          class="btn btn-has-icon"
+                          type="button"
+                          @click="zipInput?.click()"
+                        >
+                          <svg
+                            class="btn-icon"
+                            width="16"
+                            height="16"
+                            viewBox="0 0 24 24"
+                            fill="none"
+                            stroke="currentColor"
+                            stroke-width="2"
+                            aria-hidden="true"
+                          >
+                            <path
+                              d="M21 8v11a2 2 0 01-2 2H5a2 2 0 01-2-2V8"
+                              stroke-linecap="round"
+                              stroke-linejoin="round"
+                            />
+                            <path
+                              d="M3 8h18V6a2 2 0 00-2-2H5a2 2 0 00-2 2v2z"
+                              stroke-linecap="round"
+                              stroke-linejoin="round"
+                            />
+                            <path d="M10 12h4M12 10v4" stroke-linecap="round" />
+                          </svg>
+                          {{ t.pickZip }}
+                        </button>
+                        <button
+                          class="btn btn-has-icon"
+                          type="button"
+                          @click="mdInput?.click()"
+                        >
+                          <svg
+                            class="btn-icon"
+                            width="16"
+                            height="16"
+                            viewBox="0 0 24 24"
+                            fill="none"
+                            stroke="currentColor"
+                            stroke-width="2"
+                            aria-hidden="true"
+                          >
+                            <path
+                              d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8l-6-6z"
+                              stroke-linecap="round"
+                              stroke-linejoin="round"
+                            />
+                            <path
+                              d="M14 2v6h6M8 13h2l1 3 1-3h2"
+                              stroke-linecap="round"
+                              stroke-linejoin="round"
+                            />
+                          </svg>
+                          {{ t.pickMd }}
+                        </button>
+                      </div>
+                      <div class="sample-row">
+                        <span class="sample-row-label">{{
+                          t.sampleRowLabel
+                        }}</span>
+                        <div class="sample-chips">
+                          <button
+                            class="btn-sample"
+                            type="button"
+                            @click="loadExamplePyRaw"
+                          >
+                            {{ t.samplePy }}
+                          </button>
+                          <button
+                            class="btn-sample"
+                            type="button"
+                            @click="loadExamplePyGap"
+                          >
+                            {{ t.samplePyGap }}
+                          </button>
+                          <button
+                            class="btn-sample"
+                            type="button"
+                            @click="loadExampleStandard"
+                          >
+                            {{ t.sampleStandard }}
+                          </button>
+                        </div>
+                      </div>
+                      <div class="hidden-inputs">
+                        <input
+                          ref="folderInput"
+                          class="hidden"
+                          type="file"
+                          webkitdirectory
+                          directory
+                          multiple
+                          @change="onPick"
+                        />
+                        <input
+                          ref="zipInput"
+                          class="hidden"
+                          type="file"
+                          accept=".zip"
+                          @change="onPick"
+                        />
+                        <input
+                          ref="mdInput"
+                          class="hidden"
+                          type="file"
+                          accept=".md"
+                          @change="onPick"
+                        />
+                      </div>
+                    </div>
+                  </div>
+                </article>
 
-                <p v-if="ingesting" class="banner">{{ t.ingesting }}</p>
-                <p v-if="notice" class="banner">{{ notice }}</p>
-                <p v-if="error" class="banner">{{ error }}</p>
+                <article
+                  v-if="parsed?.inventory"
+                  class="biz-zone biz-zone-analyze"
+                >
+                  <div class="biz-zone-body biz-zone-analyze-body">
+                    <div
+                      class="analyze-toolbar"
+                      role="toolbar"
+                      :aria-label="t.invAnalyzeTitle"
+                    >
+                      <h2 class="biz-zone-title analyze-toolbar-title">
+                        {{ t.invAnalyzeTitle }}
+                      </h2>
+                      <div class="analyze-segments" role="tablist">
+                        <button
+                          type="button"
+                          role="tab"
+                          :class="{ on: analyzeView === 'overview' }"
+                          :aria-selected="analyzeView === 'overview'"
+                          @click="setAnalyzeView('overview')"
+                        >
+                          {{ t.invTabOverview }}
+                        </button>
+                        <button
+                          type="button"
+                          role="tab"
+                          :class="{ on: analyzeView === 'browse' }"
+                          :aria-selected="analyzeView === 'browse'"
+                          @click="setAnalyzeView('browse')"
+                        >
+                          {{ t.invTabSections }}
+                        </button>
+                      </div>
+                      <button
+                        v-if="
+                          inventorySummary?.packCompliance?.optimizeItemCount
+                        "
+                        type="button"
+                        class="metric-chip optimize-items"
+                        :class="{
+                          on:
+                            analyzeMetricFocus === 'pending' ||
+                            analyzeMetricFocus === 'warn',
+                        }"
+                        :title="packComplianceTeach"
+                        :aria-pressed="
+                          analyzeMetricFocus === 'pending' ||
+                          analyzeMetricFocus === 'warn'
+                        "
+                        @click="focusPackCompliance"
+                      >
+                        <span class="metric-k">{{ t.invOptimizeItems }}</span>
+                        <strong>{{
+                          inventorySummary.packCompliance.optimizeItemCount
+                        }}</strong>
+                      </button>
+                      <div
+                        v-if="inventorySummary"
+                        class="analyze-metrics"
+                        aria-label="summary"
+                      >
+                        <button
+                          type="button"
+                          class="metric-chip pack"
+                          :class="{ on: analyzeMetricFocus === 'exec' }"
+                          :title="t.invExecSegments"
+                          :aria-pressed="analyzeMetricFocus === 'exec'"
+                          @click="focusAnalyzeMetric('exec')"
+                        >
+                          <span class="metric-k">{{ t.invExecShort }}</span>
+                          <strong>{{
+                            inventorySummary.execSegmentCount
+                          }}</strong>
+                        </button>
+                        <button
+                          type="button"
+                          class="metric-chip packchange"
+                          :class="{ on: analyzeMetricFocus === 'packChange' }"
+                          :title="t.invPackChangeSegments"
+                          :aria-pressed="analyzeMetricFocus === 'packChange'"
+                          @click="focusAnalyzeMetric('packChange')"
+                        >
+                          <span class="metric-k">{{
+                            t.invPackChangeShort
+                          }}</span>
+                          <strong>{{
+                            inventorySummary.packChangeCount ?? 0
+                          }}</strong>
+                        </button>
+                        <button
+                          type="button"
+                          class="metric-chip postadd"
+                          :class="{ on: analyzeMetricFocus === 'postAdd' }"
+                          :title="t.invPostAddSegments"
+                          :aria-pressed="analyzeMetricFocus === 'postAdd'"
+                          @click="focusAnalyzeMetric('postAdd')"
+                        >
+                          <span class="metric-k">{{ t.invPostAddShort }}</span>
+                          <strong>{{
+                            inventorySummary.postAddCliCount ?? 0
+                          }}</strong>
+                        </button>
+                      </div>
+                    </div>
+
+                    <div
+                      v-if="analyzeView === 'overview'"
+                      class="analyze-pane overview-pane overview-only"
+                    >
+                      <div class="analyze-preview-body overview-body">
+                        <p class="overview-line">
+                          <span class="overview-k">{{ t.name }}</span>
+                          <span>{{ parsed.meta.name || "—" }}</span>
+                        </p>
+                        <p class="overview-line overview-desc">
+                          <span class="overview-k">{{
+                            t.invOverviewDesc
+                          }}</span>
+                          <span>{{ parsed.meta.description || "—" }}</span>
+                        </p>
+                        <div
+                          class="migrate-assist overview-block"
+                          :class="{
+                            'rewrite-suggest-breathe': rewriteSuggestPulse,
+                          }"
+                        >
+                          <h3 class="overview-rewrite-title">
+                            {{ t.invAnalyzeRewrite }}
+                          </h3>
+                          <p v-if="!hasRewriteWork" class="overview-rewrite-ok">
+                            {{ t.invAnalyzeRewriteNone }}
+                          </p>
+                          <template v-else-if="!rewriteLearnOpen">
+                            <p class="rewrite-detect-lead">
+                              {{ t.rewriteDetectLead }}
+                            </p>
+                            <ul class="migrate-assist-list rewrite-detect-list">
+                              <li
+                                v-for="(line, i) in migrateDetectLines"
+                                :key="'det-' + i"
+                                :class="{
+                                  'rewrite-detect-path': line.kind === 'path',
+                                }"
+                              >
+                                {{ line.text }}
+                              </li>
+                            </ul>
+                            <div class="rewrite-plan-cards">
+                              <article
+                                class="rewrite-plan-card rewrite-plan-recommended"
+                              >
+                                <h4 class="rewrite-plan-head">
+                                  {{ t.rewritePlan1Title }}
+                                </h4>
+                                <p class="rewrite-plan-body">
+                                  {{ t.rewritePlan1Body }}
+                                </p>
+                                <figure class="rewrite-plan-figure">
+                                  <button
+                                    type="button"
+                                    class="rewrite-plan-figure-btn"
+                                    :aria-label="t.rewritePlan1FigureZoom"
+                                    @click="openPlan1FigureZoom"
+                                  >
+                                    <img
+                                      class="rewrite-plan-figure-img"
+                                      :src="rewritePlanFigureUrl"
+                                      :alt="t.rewritePlan1FigureAlt"
+                                      width="1024"
+                                      height="270"
+                                      loading="lazy"
+                                      decoding="async"
+                                    />
+                                  </button>
+                                  <figcaption class="rewrite-plan-figure-cap">
+                                    {{ t.rewritePlan1FigureCaption }}
+                                  </figcaption>
+                                </figure>
+                                <button
+                                  type="button"
+                                  class="btn rewrite-plan-btn"
+                                  @click="downloadConverterSkillZip"
+                                >
+                                  {{ t.rewritePlan1Download }}
+                                </button>
+                              </article>
+                              <article class="rewrite-plan-card">
+                                <h4 class="rewrite-plan-head">
+                                  {{ t.rewritePlan2Title }}
+                                </h4>
+                                <p class="rewrite-plan-body">
+                                  {{ t.rewritePlan2Body }}
+                                </p>
+                                <button
+                                  type="button"
+                                  class="btn rewrite-plan-btn"
+                                  @click="openRewriteLearnDoc"
+                                >
+                                  {{ t.rewritePlan2Action }}
+                                </button>
+                              </article>
+                            </div>
+                          </template>
+                          <div v-else class="rewrite-learn-doc">
+                            <button
+                              type="button"
+                              class="btn-link rewrite-learn-back"
+                              @click="closeRewriteLearnDoc"
+                            >
+                              {{ t.rewriteLearnBack }}
+                            </button>
+                            <p class="rewrite-learn-intro">
+                              {{ REWRITE_LEARN_INTRO }}
+                            </p>
+                            <aside class="rewrite-learn-why">
+                              <h4 class="rewrite-learn-why-title">
+                                {{ REWRITE_LEARN_WHY.title }}
+                              </h4>
+                              <p
+                                v-for="(
+                                  para, wi
+                                ) in REWRITE_LEARN_WHY.paragraphs"
+                                :key="'why-' + wi"
+                                class="rewrite-learn-p"
+                              >
+                                {{ para }}
+                              </p>
+                            </aside>
+                            <article
+                              v-for="ex in REWRITE_LEARN_EXAMPLES"
+                              :key="ex.id"
+                              class="rewrite-learn-example"
+                            >
+                              <h4 class="rewrite-learn-example-title">
+                                {{ ex.title }}
+                              </h4>
+                              <section
+                                v-for="(sec, bi) in ex.sections"
+                                :key="ex.id + '-sec-' + bi"
+                                class="rewrite-learn-section"
+                              >
+                                <h5 class="rewrite-learn-section-head">
+                                  {{ sec.heading }}
+                                </h5>
+                                <p
+                                  v-for="(para, pi) in sec.paragraphs || []"
+                                  :key="ex.id + '-p-' + bi + '-' + pi"
+                                  class="rewrite-learn-p"
+                                >
+                                  {{ para }}
+                                </p>
+                                <div
+                                  v-for="(row, ri) in sec.rows || []"
+                                  :key="ex.id + '-row-' + bi + '-' + ri"
+                                  class="rewrite-learn-mig"
+                                >
+                                  <p class="rewrite-learn-mig-label">
+                                    {{ row.label }}
+                                  </p>
+                                  <dl class="rewrite-learn-mig-dl">
+                                    <div>
+                                      <dt>原文第三列</dt>
+                                      <dd>
+                                        <code>{{ row.from }}</code>
+                                      </dd>
+                                    </div>
+                                    <div>
+                                      <dt>改写第三列</dt>
+                                      <dd>
+                                        <code>{{ row.to }}</code>
+                                      </dd>
+                                    </div>
+                                  </dl>
+                                  <p
+                                    v-for="(para, mpi) in row.paragraphs"
+                                    :key="
+                                      ex.id + '-mp-' + bi + '-' + ri + '-' + mpi
+                                    "
+                                    class="rewrite-learn-p rewrite-learn-p-tight"
+                                  >
+                                    {{ para }}
+                                  </p>
+                                  <div
+                                    v-for="(sn, si) in row.snippets"
+                                    :key="
+                                      ex.id + '-rsn-' + bi + '-' + ri + '-' + si
+                                    "
+                                    class="rewrite-learn-snippet"
+                                  >
+                                    <p
+                                      v-if="sn.label"
+                                      class="rewrite-learn-snippet-label"
+                                    >
+                                      {{ sn.label }}
+                                    </p>
+                                    <pre class="rewrite-learn-pre">{{
+                                      sn.code
+                                    }}</pre>
+                                  </div>
+                                </div>
+                                <div
+                                  v-for="(sn, si) in sec.snippets || []"
+                                  :key="ex.id + '-sn-' + bi + '-' + si"
+                                  class="rewrite-learn-snippet"
+                                >
+                                  <p
+                                    v-if="sn.label"
+                                    class="rewrite-learn-snippet-label"
+                                  >
+                                    {{ sn.label }}
+                                  </p>
+                                  <pre class="rewrite-learn-pre">{{
+                                    sn.code
+                                  }}</pre>
+                                </div>
+                              </section>
+                            </article>
+                            <details
+                              v-if="
+                                parsed.inventory.migrationAssist?.draftAppendix
+                              "
+                              class="migrate-assist-draft"
+                            >
+                              <summary>{{ t.migrateAssistDraft }}</summary>
+                              <pre class="migrate-draft-pre">{{
+                                parsed.inventory.migrationAssist.draftAppendix
+                              }}</pre>
+                            </details>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div v-else-if="skillText" class="analyze-explorer">
+                      <aside
+                        id="analyze-focus-tree"
+                        class="analyze-tree-pane analyze-focus-anchor"
+                      >
+                        <p class="file-browser-label">
+                          {{ t.invTreeTitle }}
+                        </p>
+                        <ul class="source-tree analyze-tree" role="tree">
+                          <li
+                            v-for="node in sourceBrowserRows"
+                            :key="node.kind + ':' + node.path"
+                            class="source-tree-line"
+                            :class="{
+                              'source-tree-folder': node.kind === 'folder',
+                              'source-tree-row': node.kind === 'file',
+                            }"
+                            :style="{
+                              paddingLeft: 0.5 + node.depth * 0.9 + 'rem',
+                            }"
+                            role="treeitem"
+                            :aria-expanded="
+                              node.kind === 'folder'
+                                ? !isSourceFolderCollapsed(node.path)
+                                : undefined
+                            "
+                          >
+                            <button
+                              v-if="node.kind === 'folder'"
+                              type="button"
+                              class="tree-folder-btn"
+                              @click="toggleSourceFolder(node.path)"
+                            >
+                              <span
+                                class="tree-chevron"
+                                :class="{
+                                  collapsed: isSourceFolderCollapsed(node.path),
+                                }"
+                                aria-hidden="true"
+                              ></span>
+                              <span class="tree-folder-name">{{
+                                node.name
+                              }}</span>
+                            </button>
+                            <button
+                              v-else
+                              type="button"
+                              class="tree-file-btn"
+                              :class="[
+                                'tone-' + node.tone,
+                                {
+                                  'tree-previewable': originalFiles.some(
+                                    (f) => f.path === node.path,
+                                  ),
+                                  'tree-active':
+                                    sourcePreviewPath === node.path,
+                                  'metric-highlight':
+                                    (analyzeMetricFocus === 'pending' ||
+                                      analyzeMetricFocus === 'warn') &&
+                                    fileMatchesMetric(node, analyzeMetricFocus),
+                                  'metric-dim':
+                                    (analyzeMetricFocus === 'pending' ||
+                                      analyzeMetricFocus === 'warn') &&
+                                    !fileMatchesMetric(
+                                      node,
+                                      analyzeMetricFocus,
+                                    ),
+                                },
+                              ]"
+                              @click="focusSourcePath(node.path)"
+                            >
+                              <span class="tree-file-name">{{
+                                node.name
+                              }}</span>
+                            </button>
+                          </li>
+                        </ul>
+                      </aside>
+
+                      <div class="source-doc-preview analyze-preview">
+                        <div class="source-doc-head">
+                          <span class="source-doc-kicker muted">{{
+                            t.previewReading
+                          }}</span>
+                          <span class="source-doc-path">{{
+                            sourcePreviewPath
+                          }}</span>
+                          <button
+                            v-if="sourcePreviewIsMd"
+                            type="button"
+                            class="btn-link"
+                            @click="showOriginalRaw = !showOriginalRaw"
+                          >
+                            {{ showOriginalRaw ? t.viewRendered : t.viewRaw }}
+                          </button>
+                        </div>
+                        <div class="analyze-preview-body">
+                          <MdView
+                            v-if="sourcePreviewIsMd && !showOriginalRaw"
+                            :content="sourcePreviewMarkdown"
+                            :fence-teach="t.invTeachFence"
+                            :fence-badge-label="t.invBadgePack"
+                            :post-add-badge="t.invBadgePostAdd"
+                            :post-add-teach="t.invTeachPostAdd"
+                            :pack-change-badge="t.invBadgePackChange"
+                            :pack-change-teach="t.invTeachPackChange"
+                            :pack-change-before-k="t.invPackChangeBeforeK"
+                            :pack-change-after-k="t.invPackChangeAfterK"
+                          />
+                          <pre
+                            v-else
+                            class="source-preview source-preview-plain"
+                            >{{ sourcePreviewContent }}</pre
+                          >
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </article>
+
+                <p v-if="ingesting" class="banner banner-info">
+                  {{ t.ingesting }}
+                </p>
+                <p v-if="notice" class="banner banner-info">{{ notice }}</p>
+                <p v-if="error" class="banner banner-error" role="alert">
+                  {{ error }}
+                </p>
               </section>
 
               <section v-else class="panel done-panel">
@@ -788,7 +1761,10 @@ onUnmounted(() => clearInterval(progressTimer));
                         role="option"
                         :class="{ active: activeFile === f.path }"
                         :aria-selected="activeFile === f.path"
-                        @click="activeFile = f.path"
+                        @click="
+                          activeFile = f.path;
+                          donePreviewRaw = false;
+                        "
                       >
                         <span class="file-path">{{ f.path }}</span>
                         <span class="file-size">{{
@@ -797,12 +1773,32 @@ onUnmounted(() => clearInterval(progressTimer));
                       </li>
                     </ul>
                     <div class="preview-pane">
-                      <div class="preview-pane-head">{{ activeFile }}</div>
-                      <textarea
-                        readonly
-                        class="source-preview done-preview"
-                        :value="activeContent"
-                      ></textarea>
+                      <div class="preview-pane-head">
+                        <span>{{ activeFile }}</span>
+                        <button
+                          v-if="activePreviewIsMd"
+                          type="button"
+                          class="btn-link"
+                          @click="donePreviewRaw = !donePreviewRaw"
+                        >
+                          {{ donePreviewRaw ? t.viewRendered : t.viewRaw }}
+                        </button>
+                      </div>
+                      <div class="preview-pane-body">
+                        <MdView
+                          v-if="activePreviewIsMd && !donePreviewRaw"
+                          :content="activeContent"
+                          :fence-teach="t.invTeachFence"
+                          :fence-badge-label="t.invBadgePack"
+                          :post-add-badge="t.invBadgePostAdd"
+                          :post-add-teach="t.invTeachPostAdd"
+                        />
+                        <pre
+                          v-else
+                          class="source-preview done-preview source-preview-plain"
+                          >{{ activeContent }}</pre
+                        >
+                      </div>
                     </div>
                   </div>
                 </div>
@@ -813,9 +1809,8 @@ onUnmounted(() => clearInterval(progressTimer));
             </div>
 
             <div class="stage-footer">
-              <template v-if="step === 'work'">
+              <template v-if="step === 'work' && !parsed">
                 <span
-                  v-if="!parsed"
                   class="stage-footer-disabled-wrap"
                   :title="t.pickFileFirst"
                 >
@@ -823,12 +1818,15 @@ onUnmounted(() => clearInterval(progressTimer));
                     {{ t.buildStart }}
                   </button>
                 </span>
+              </template>
+              <template v-else-if="step === 'work' && parsed">
                 <button
-                  v-else
                   class="btn primary"
+                  :class="{ 'btn-pack-gated': packBlocked }"
                   type="button"
-                  :disabled="ingesting || protecting"
-                  @click="doProtect()"
+                  :disabled="!packBlocked && (ingesting || protecting)"
+                  :title="packBlocked ? t.invPackBlockedClickTeach : ''"
+                  @click="onBuildStartClick"
                 >
                   {{ protecting ? t.protecting : t.buildStart }}
                 </button>
@@ -844,13 +1842,13 @@ onUnmounted(() => clearInterval(progressTimer));
                   v-if="isLocalDev"
                   class="btn"
                   type="button"
-                  :disabled="!parsed || protecting"
+                  :disabled="protecting"
                   @click="doProtect(true)"
                 >
                   {{ t.buildOriginal }}
                 </button>
               </template>
-              <template v-else>
+              <template v-else-if="step !== 'work'">
                 <button
                   class="btn primary"
                   :class="{ 'btn-pulse': highlightDownload }"
@@ -879,7 +1877,7 @@ onUnmounted(() => clearInterval(progressTimer));
           <section v-if="step !== 'done'" class="card preview">
             <p class="kicker">{{ t.previewKicker }}</p>
             <div class="preview-leads">
-              <p class="preview-lead">{{ t.securityLead1 }}</p>
+              <p class="preview-lead" v-html="t.securityLead1"></p>
               <p
                 class="preview-lead notice-emphasis"
                 v-html="t.securityLead2"
@@ -904,17 +1902,14 @@ onUnmounted(() => clearInterval(progressTimer));
               </ul>
             </div>
           </section>
-          <section v-else class="card next done-side">
-            <h2>{{ t.nextTitle }}</h2>
-            <p class="muted">{{ t.nextLead }}</p>
-            <div v-if="highlightDownload" class="side-download-tip">
-              <strong>{{ t.nextDownload }}</strong>
-            </div>
-            <p class="muted next-tip-line">{{ t.nextTip1 }}</p>
+          <section
+            class="card next side-intent"
+            :class="{ 'done-side': step === 'done' }"
+          >
             <div
               class="intent-list"
               role="radiogroup"
-              :aria-label="t.nextTitle"
+              :aria-label="t.intentGroupAria"
             >
               <button
                 type="button"
@@ -1066,6 +2061,39 @@ onUnmounted(() => clearInterval(progressTimer));
         </div>
       </Transition>
     </Teleport>
+
+    <Teleport to="body">
+      <Transition name="pack-overlay-fade">
+        <div
+          v-if="plan1FigureZoomOpen"
+          class="figure-lightbox"
+          role="dialog"
+          aria-modal="true"
+          tabindex="-1"
+          :aria-label="t.rewritePlan1FigureZoom"
+          @click.self="closePlan1FigureZoom"
+          @keydown="onPlan1FigureZoomKey"
+        >
+          <button
+            type="button"
+            class="figure-lightbox-close"
+            :aria-label="t.rewritePlan1FigureClose"
+            @click="closePlan1FigureZoom"
+          >
+            ×
+          </button>
+          <img
+            class="figure-lightbox-img"
+            :src="rewritePlanFigureUrl"
+            :alt="t.rewritePlan1FigureAlt"
+            width="1024"
+            height="270"
+            decoding="async"
+            @click.stop
+          />
+        </div>
+      </Transition>
+    </Teleport>
   </div>
 </template>
 
@@ -1176,6 +2204,13 @@ h2 {
   line-height: 1.55;
   color: #1d1d1f;
 }
+.preview-lead code {
+  font-size: 12px;
+  font-weight: 600;
+  padding: 0 4px;
+  border-radius: 4px;
+  background: #f5f5f7;
+}
 .kicker {
   margin: 0;
   font-size: 12px;
@@ -1209,9 +2244,6 @@ h2 {
   display: block;
   font-size: 12px;
   font-weight: 600;
-}
-.notice-head + p {
-  margin-top: 6px;
 }
 .notice strong + p {
   margin-top: 2px;
@@ -1341,6 +2373,820 @@ h2 {
   min-height: 0;
   overflow-y: auto;
   padding-right: 6px;
+  overscroll-behavior: contain;
+}
+.panel-scroll .source-preview {
+  max-height: none;
+  overflow: visible;
+}
+.source-doc-preview {
+  border: 1px solid var(--fv-line);
+  border-radius: 12px;
+  overflow: hidden;
+  background: #fff;
+}
+.source-doc-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--fv-line);
+  background: #f6f7f9;
+  font-size: 12px;
+}
+.source-doc-kicker {
+  font-weight: 600;
+}
+.source-doc-path {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  word-break: break-all;
+}
+.btn-link {
+  margin-left: auto;
+  border: 0;
+  background: none;
+  padding: 0;
+  font-size: 12px;
+  color: var(--fv-accent);
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.work-flow {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-height: 0;
+}
+.biz-zone {
+  border: 1px solid var(--fv-line);
+  border-radius: 14px;
+  overflow: hidden;
+  background: #fff;
+  flex: none;
+}
+.biz-zone-compact .biz-zone-lead {
+  display: none;
+}
+.biz-zone-head {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--fv-line);
+  background: linear-gradient(180deg, #f8f9fb 0%, #fff 100%);
+}
+.biz-zone-head-tight {
+  align-items: center;
+  padding: 10px 16px;
+}
+.biz-zone-head-tight .biz-zone-title {
+  margin: 0;
+}
+.biz-zone-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 650;
+}
+.biz-zone-lead {
+  margin: 4px 0 0;
+  font-size: 12px;
+  line-height: 1.45;
+}
+.biz-zone-body {
+  padding: 14px 16px;
+}
+.biz-zone-body-compact {
+  padding-top: 10px;
+  padding-bottom: 10px;
+}
+.biz-zone-analyze-body {
+  padding: 0;
+}
+.biz-zone-analyze-body .analyze-toolbar {
+  border: 0;
+  border-radius: 0;
+  background: #fff;
+}
+.biz-zone-analyze-body .overview-only {
+  border: 0;
+  border-radius: 0;
+}
+.analyze-toolbar-title {
+  flex: none;
+  margin: 0;
+  font-size: 14px;
+  white-space: nowrap;
+}
+.stage-footer-disabled-wrap {
+  display: inline-flex;
+  cursor: not-allowed;
+}
+.stage-footer-disabled-wrap .btn:disabled {
+  pointer-events: none;
+}
+.biz-zone-analyze-body .overview-body {
+  padding: 12px 16px 16px;
+}
+.analyze-toolbar {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+  border: 1px solid var(--fv-line);
+  border-radius: 12px;
+  background: linear-gradient(180deg, #fafbfc 0%, #fff 100%);
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+.analyze-title {
+  flex: none;
+  margin: 0;
+  font-size: 13px;
+  font-weight: 650;
+  white-space: nowrap;
+}
+.analyze-segments {
+  flex: none;
+  display: inline-flex;
+  border: 1px solid var(--fv-line);
+  border-radius: 999px;
+  padding: 2px;
+  background: #eceef2;
+}
+.analyze-segments button {
+  border: 0;
+  background: transparent;
+  padding: 4px 11px;
+  border-radius: 999px;
+  font-size: 12px;
+  cursor: pointer;
+  color: var(--fv-muted);
+  white-space: nowrap;
+}
+.analyze-segments button.on {
+  background: #fff;
+  color: var(--fv-ink);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
+}
+.analyze-metrics {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
+.metric-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin: 0;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  line-height: 1.2;
+  border: 1px solid var(--fv-line);
+  background: #fff;
+  white-space: nowrap;
+  font: inherit;
+  cursor: pointer;
+}
+.metric-chip.on {
+  box-shadow: 0 0 0 2px rgba(34, 139, 58, 0.35);
+}
+.metric-chip.pending.on {
+  box-shadow: 0 0 0 2px rgba(199, 124, 0, 0.4);
+}
+.metric-chip:focus-visible {
+  outline: 2px solid var(--fv-accent);
+  outline-offset: 2px;
+}
+.metric-highlight {
+  background: rgba(34, 139, 58, 0.12) !important;
+}
+.tree-file-btn.metric-highlight {
+  background: rgba(34, 139, 58, 0.16) !important;
+}
+.metric-dim {
+  opacity: 0.38;
+}
+.analyze-focus-anchor {
+  scroll-margin-top: 12px;
+}
+.metric-chip strong {
+  font-size: 13px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.metric-k {
+  color: var(--fv-muted);
+  font-weight: 500;
+}
+.metric-chip.pack {
+  color: #0b5e28;
+  background: rgba(34, 139, 58, 0.14);
+  border-color: rgba(34, 139, 58, 0.32);
+}
+.metric-chip.pack .metric-k {
+  color: #1a6b34;
+}
+.metric-chip.plain {
+  color: #0f6b3d;
+  background: rgba(61, 186, 109, 0.12);
+  border-color: rgba(46, 155, 95, 0.3);
+}
+.metric-chip.plain .metric-k {
+  color: #1d7a48;
+}
+.metric-chip.pending {
+  color: #8a4f00;
+  background: rgba(199, 124, 0, 0.1);
+  border-color: rgba(199, 124, 0, 0.35);
+}
+.metric-chip.packchange {
+  border-color: rgba(180, 120, 0, 0.35);
+  background: rgba(255, 247, 230, 0.95);
+}
+.metric-chip.packchange .metric-k {
+  color: #8a4f00;
+}
+.metric-chip.packchange.on {
+  box-shadow: 0 0 0 2px rgba(199, 124, 0, 0.35);
+}
+.metric-chip.postadd {
+  color: #3d5c4a;
+  background: rgba(72, 110, 88, 0.1);
+  border-color: rgba(72, 110, 88, 0.26);
+}
+.metric-chip.postadd .metric-k {
+  color: #4a6b57;
+}
+.metric-chip.postadd.on {
+  box-shadow: 0 0 0 2px rgba(72, 110, 88, 0.28);
+}
+.metric-chip.postadd strong {
+  color: #2d4a3a;
+}
+.metric-chip.optimize-items {
+  flex: none;
+  color: #8a4f00;
+  background: rgba(199, 124, 0, 0.1);
+  border-color: rgba(199, 124, 0, 0.35);
+}
+.metric-chip.optimize-items .metric-k {
+  color: #9a5500;
+}
+.metric-chip.optimize-items.on {
+  box-shadow: 0 0 0 2px rgba(199, 124, 0, 0.4);
+}
+.section-inv-title-plain {
+  grid-column: 2 / -1;
+}
+.overview-sections li.tone-narrative {
+  border-left-color: transparent;
+  padding-left: 10px;
+}
+.source-tree-line {
+  list-style: none;
+}
+.tree-folder-btn,
+.tree-file-btn {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  margin: 0;
+  padding: 5px 8px 5px 4px;
+  border: 0;
+  border-left: 3px solid transparent;
+  background: transparent;
+  font: inherit;
+  text-align: left;
+  color: inherit;
+}
+.tree-file-btn.tree-previewable {
+  cursor: pointer;
+}
+.tree-file-btn.tree-previewable:hover {
+  background: rgba(0, 0, 0, 0.04);
+}
+.tree-file-btn.tree-previewable.tone-pack:hover {
+  background: rgba(36, 138, 61, 0.08);
+}
+.tree-file-btn.tree-active {
+  background: rgba(0, 0, 0, 0.06);
+}
+.tree-file-btn.tree-active.tone-pack {
+  background: rgba(36, 138, 61, 0.14);
+}
+.tree-file-btn.tone-pack {
+  border-left-color: #228b3a;
+}
+.tree-file-btn.tone-plain {
+  border-left-color: transparent;
+}
+.tree-file-btn.tone-pending {
+  border-left-color: #c77c00;
+}
+.tree-file-btn.tone-warn {
+  border-left-color: #c93434;
+}
+.tree-file-btn.tree-active.tone-pack {
+  border-left-color: #228b3a;
+}
+.tree-file-btn.tree-active.tone-plain {
+  border-left-color: #d0d0d5;
+}
+.tree-folder-btn {
+  cursor: pointer;
+  font-weight: 600;
+  color: var(--fv-ink);
+}
+.tree-folder-btn:hover {
+  background: rgba(0, 0, 0, 0.04);
+}
+.tree-chevron {
+  flex: none;
+  width: 1rem;
+  text-align: center;
+  font-size: 10px;
+  line-height: 1;
+  color: var(--fv-muted);
+}
+.tree-chevron::before {
+  content: "▾";
+}
+.tree-chevron.collapsed::before {
+  content: "▸";
+}
+.tree-folder-name {
+  font-size: 12px;
+}
+.tree-file-name {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  word-break: break-all;
+}
+.tree-hint {
+  font-weight: 400;
+  margin-left: 4px;
+}
+.analyze-pane {
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--fv-line);
+  border-radius: 12px;
+  overflow: hidden;
+  background: #fff;
+}
+.overview-only {
+  flex: none;
+}
+.overview-only .overview-body {
+  max-height: none;
+}
+.overview-sections {
+  border: 1px solid var(--fv-line);
+  border-radius: 10px;
+  margin-top: 4px;
+}
+.pane-head .source-doc-kicker {
+  color: var(--fv-ink);
+}
+.overview-body {
+  padding: 12px 14px;
+  font-size: 13px;
+  line-height: 1.5;
+}
+.overview-line {
+  margin: 0 0 8px;
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+}
+.overview-k {
+  flex: none;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--fv-muted);
+  min-width: 3.5rem;
+}
+.overview-desc span:last-child {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.block-k {
+  margin: 10px 0 6px;
+}
+.overview-block {
+  margin: 12px 0 4px;
+}
+.overview-rewrite-title {
+  margin: 14px 0 10px;
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: var(--fv-ink, #1d1d1f);
+}
+.overview-rewrite-ok {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 650;
+  line-height: 1.55;
+  color: #065f46;
+}
+.btn-pack-gated {
+  opacity: 0.52;
+  cursor: pointer;
+  filter: grayscale(0.15);
+}
+.btn-pack-gated:hover {
+  opacity: 0.68;
+}
+.migrate-assist.overview-block.rewrite-suggest-breathe {
+  border-radius: 12px;
+  animation: rewrite-suggest-breathe 1.35s ease-in-out 3;
+}
+@keyframes rewrite-suggest-breathe {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 rgba(0, 113, 227, 0);
+  }
+  50% {
+    box-shadow: 0 0 0 5px rgba(0, 113, 227, 0.28);
+  }
+}
+.rewrite-plan-cards {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  margin: 12px 0 10px;
+}
+@media (max-width: 720px) {
+  .rewrite-plan-cards {
+    grid-template-columns: 1fr;
+  }
+}
+.rewrite-plan-card {
+  margin: 0;
+  padding: 12px 12px 10px;
+  border: 1px solid var(--fv-line, #e8e8ed);
+  border-radius: 12px;
+  background: #fafbfc;
+}
+.rewrite-plan-card.rewrite-plan-recommended {
+  border-color: rgba(16, 185, 129, 0.45);
+  background: rgba(236, 253, 245, 0.65);
+  box-shadow: 0 1px 0 rgba(16, 185, 129, 0.12);
+}
+.rewrite-plan-head {
+  margin: 0 0 6px;
+  font-size: 13px;
+  font-weight: 700;
+}
+.rewrite-plan-body {
+  margin: 0 0 10px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--fv-muted, #6e6e73);
+}
+.rewrite-plan-figure {
+  margin: 0 0 10px;
+}
+.rewrite-plan-figure-btn {
+  display: block;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  border: none;
+  background: none;
+  cursor: zoom-in;
+  border-radius: 10px;
+}
+.rewrite-plan-figure-btn:focus-visible {
+  outline: 2px solid var(--fv-accent, #0071e3);
+  outline-offset: 2px;
+}
+.rewrite-plan-figure-img {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  height: auto;
+  border: 1px solid var(--fv-line, #e8e8ed);
+  border-radius: 10px;
+  background: #fff;
+}
+.figure-lightbox {
+  position: fixed;
+  inset: 0;
+  z-index: 10050;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px 16px;
+  background: rgba(0, 0, 0, 0.72);
+}
+.figure-lightbox-img {
+  max-width: min(1024px, 100%);
+  max-height: min(90vh, 100%);
+  width: auto;
+  height: auto;
+  border-radius: 12px;
+  box-shadow: 0 12px 48px rgba(0, 0, 0, 0.35);
+}
+.figure-lightbox-close {
+  position: absolute;
+  top: 16px;
+  right: 16px;
+  width: 40px;
+  height: 40px;
+  border: none;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.92);
+  color: #1d1d1f;
+  font-size: 26px;
+  line-height: 1;
+  cursor: pointer;
+}
+.figure-lightbox-close:hover {
+  background: #fff;
+}
+.rewrite-plan-figure-cap {
+  margin: 6px 0 0;
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--fv-muted, #86868b);
+}
+.rewrite-plan-card.rewrite-plan-recommended .rewrite-plan-body {
+  color: #33443c;
+}
+.rewrite-plan-btn {
+  width: 100%;
+  font-size: 12px;
+  padding: 6px 10px;
+}
+.migrate-assist-list {
+  margin: 6px 0 8px;
+  padding-left: 1.25em;
+  font-size: 13px;
+  line-height: 1.5;
+}
+.migrate-assist-list li.migrate-sub {
+  list-style: circle;
+  color: var(--fv-muted, #6e6e73);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+}
+.rewrite-detect-lead {
+  margin: 0 0 6px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--fv-muted, #6e6e73);
+}
+.rewrite-detect-list li.rewrite-detect-path {
+  list-style: none;
+  margin-left: -1.25em;
+  padding-left: 1.25em;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  color: #9a3412;
+}
+.rewrite-learn-doc {
+  margin-top: 8px;
+}
+.rewrite-learn-back {
+  margin: 0 0 10px;
+  padding: 0;
+  font-size: 13px;
+}
+.rewrite-learn-intro {
+  margin: 0 0 14px;
+  font-size: 13px;
+  line-height: 1.55;
+}
+.rewrite-learn-why {
+  margin: 0 0 16px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid rgba(0, 113, 227, 0.22);
+  background: rgba(0, 113, 227, 0.05);
+}
+.rewrite-learn-why-title {
+  margin: 0 0 8px;
+  font-size: 13px;
+  font-weight: 700;
+}
+.rewrite-learn-example {
+  margin: 0 0 18px;
+  padding: 12px 12px 4px;
+  border: 1px solid var(--fv-line, #e8e8ed);
+  border-radius: 12px;
+  background: #fafbfc;
+}
+.rewrite-learn-example-title {
+  margin: 0 0 12px;
+  font-size: 14px;
+  font-weight: 700;
+}
+.rewrite-learn-section {
+  margin: 0 0 16px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--fv-line, #e8e8ed);
+}
+.rewrite-learn-section:last-child {
+  margin-bottom: 0;
+  padding-bottom: 0;
+  border-bottom: none;
+}
+.rewrite-learn-section-head {
+  margin: 0 0 8px;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--fv-ink, #1d1d1f);
+}
+.rewrite-learn-p {
+  margin: 0 0 8px;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--fv-ink, #1d1d1f);
+}
+.rewrite-learn-p-tight {
+  margin-top: 4px;
+}
+.rewrite-learn-mig {
+  margin: 10px 0 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--fv-line, #e8e8ed);
+  border-radius: 10px;
+  background: #fff;
+}
+.rewrite-learn-mig-label {
+  margin: 0 0 8px;
+  font-size: 12px;
+  font-weight: 700;
+  color: #9a3412;
+}
+.rewrite-learn-mig-dl {
+  margin: 0 0 8px;
+  display: grid;
+  gap: 6px;
+  font-size: 12px;
+}
+.rewrite-learn-mig-dl dt {
+  margin: 0;
+  font-weight: 650;
+  color: var(--fv-muted, #6e6e73);
+}
+.rewrite-learn-mig-dl dd {
+  margin: 2px 0 0;
+}
+.rewrite-learn-mig-dl code {
+  font-size: 11px;
+  word-break: break-all;
+}
+.rewrite-learn-snippet {
+  margin: 0 0 10px;
+}
+.rewrite-learn-snippet-label {
+  margin: 0 0 4px;
+  font-size: 11px;
+  font-weight: 650;
+  letter-spacing: 0.02em;
+  text-transform: none;
+  color: var(--fv-muted, #6e6e73);
+}
+.rewrite-learn-pre {
+  margin: 0;
+  padding: 10px 12px;
+  font-size: 11px;
+  line-height: 1.45;
+  border-radius: 8px;
+  background: #f0f2f5;
+  border: 1px solid #e2e5ea;
+  white-space: pre-wrap;
+  overflow-x: auto;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+.migrate-assist-hint {
+  font-size: 12px;
+  margin: 0 0 8px;
+}
+.migrate-assist-draft {
+  font-size: 12px;
+}
+.migrate-assist-draft summary {
+  cursor: pointer;
+  color: var(--fv-accent, #0071e3);
+}
+.migrate-draft-pre {
+  margin: 8px 0 0;
+  padding: 10px 12px;
+  max-height: 240px;
+  overflow: auto;
+  font-size: 11px;
+  line-height: 1.45;
+  border-radius: 8px;
+  background: #f6f7f9;
+  white-space: pre-wrap;
+}
+.section-inv-compact li {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  gap: 4px 8px;
+  align-items: center;
+  padding: 8px 12px;
+}
+.section-inv-compact .section-inv-title {
+  font-weight: 600;
+  grid-column: 2;
+  grid-row: 1;
+}
+.section-inv-compact .section-inv-badge {
+  grid-column: 3;
+  grid-row: 1;
+}
+.section-inv-compact .tree-dot {
+  grid-row: 1;
+  align-self: center;
+  margin-top: 0;
+}
+.analyze-explorer {
+  display: grid;
+  grid-template-columns: minmax(200px, 30%) minmax(0, 1fr);
+  gap: 12px;
+  align-items: start;
+}
+.analyze-tree-pane {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  border: 1px solid var(--fv-line);
+  border-radius: 12px;
+  background: #fafafa;
+}
+.analyze-tree-pane .file-browser-label {
+  flex: none;
+  margin: 0;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--fv-line);
+  background: #f6f7f9;
+}
+.analyze-tree {
+  border: 0;
+  border-radius: 0;
+}
+.analyze-preview {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.analyze-preview-body {
+  overflow: visible;
+}
+.work-upload-compact .drop {
+  padding: 10px 14px;
+}
+.work-upload-compact .drop strong {
+  font-size: 13px;
+}
+.work-upload-compact .actions {
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.work-upload-compact .actions .btn {
+  padding: 6px 10px;
+  font-size: 12px;
+}
+.source-preview-plain {
+  margin: 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: none;
+  border: 0;
+  border-radius: 0;
+}
+.preview-pane-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.preview-pane-head .btn-link {
+  margin-left: auto;
+}
+.preview-pane-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+.preview-pane-body .md-body {
+  border-radius: 0;
 }
 .stage-footer {
   flex: none;
@@ -1349,16 +3195,16 @@ h2 {
   border-top: 1px solid var(--fv-line);
   display: flex;
   justify-content: flex-end;
+  align-items: center;
   gap: 10px;
   flex-wrap: wrap;
   background: var(--fv-surface);
 }
-.stage-footer-disabled-wrap {
-  display: inline-flex;
-  cursor: not-allowed;
-}
-.stage-footer-disabled-wrap .btn:disabled {
-  pointer-events: none;
+.stage-footer:empty {
+  display: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
 }
 .next {
   display: flex;
@@ -1408,6 +3254,52 @@ h2 {
   gap: 10px;
   flex-wrap: wrap;
 }
+.sample-row {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  margin-top: 2px;
+}
+.sample-row-label {
+  font-size: 12px;
+  line-height: 1.3;
+  color: var(--fv-muted);
+  font-weight: 500;
+}
+.sample-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  width: 100%;
+}
+.btn-sample {
+  border: 1px dashed #c8cdd6;
+  background: #f4f6f9;
+  color: #3d4552;
+  border-radius: 8px;
+  padding: 6px 12px;
+  font-size: 12px;
+  line-height: 1.35;
+  cursor: pointer;
+  text-align: left;
+  max-width: 100%;
+}
+.btn-sample:hover {
+  border-color: var(--fv-accent);
+  border-style: solid;
+  background: rgba(0, 113, 227, 0.07);
+  color: #1d2430;
+}
+.work-upload-compact .sample-row {
+  margin-top: 4px;
+  gap: 6px;
+}
+.work-upload-compact .btn-sample {
+  padding: 5px 10px;
+  font-size: 11px;
+}
 .action-footer {
   justify-content: flex-end;
 }
@@ -1432,6 +3324,82 @@ h2 {
 }
 .hidden {
   display: none;
+}
+.inventory-preset {
+  margin: 10px 0 0;
+  font-size: 12px;
+  line-height: 1.45;
+}
+.inventory-stats {
+  margin-top: 10px;
+}
+.stat-card-pack {
+  border-color: rgba(34, 139, 58, 0.35);
+  background: rgba(34, 139, 58, 0.06);
+}
+.stat-card-pending {
+  border-color: rgba(199, 124, 0, 0.4);
+  background: rgba(199, 124, 0, 0.08);
+}
+.source-tree-wrap,
+.section-inventory {
+  margin-top: 12px;
+}
+.source-tree,
+.section-inv-list {
+  list-style: none;
+  margin: 0;
+  padding: 6px 0;
+  border: 1px solid #e8e8ed;
+  border-radius: 10px;
+  font-size: 12px;
+}
+.source-tree-row,
+.section-inv-list li {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 4px 10px 4px 0;
+  border-left: 3px solid transparent;
+}
+.tree-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  margin-left: 6px;
+  background: #c7c7cc;
+}
+.tone-pack .tree-dot,
+.tone-pack {
+  border-left-color: #228b3a;
+}
+.tone-pack .tree-dot {
+  background: #228b3a;
+}
+.tone-narrative .tree-dot,
+.tone-narrative {
+  border-left-color: #8a9ba3;
+}
+.tone-narrative .tree-dot {
+  background: #a8b5bc;
+}
+.tone-pending .tree-dot,
+.tone-pending {
+  border-left-color: #c77c00;
+}
+.tone-pending .tree-dot {
+  background: #c77c00;
+}
+.tone-warn .tree-dot,
+.tone-warn {
+  border-left-color: #c93434;
+}
+.tone-warn .tree-dot {
+  background: #c93434;
+}
+.tone-skip {
+  opacity: 0.45;
 }
 .source-preview {
   margin: 0;
@@ -1465,7 +3433,15 @@ h2 {
 }
 .banner {
   margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+}
+.banner-info {
+  color: var(--fv-muted, #6e6e73);
+}
+.banner-error {
   color: var(--fv-danger);
+  font-weight: 600;
 }
 .pack-overlay {
   position: fixed;
@@ -1598,11 +3574,18 @@ h2 {
   flex-direction: column;
   gap: 10px;
 }
+/* 解析页章节清单：跟随 .panel-scroll 单滚动，不嵌套滚动条 */
+.file-list.file-list-static {
+  max-height: none;
+  overflow: visible;
+}
 .file-list-static li {
   cursor: default;
 }
 .file-list-static li:hover {
   background: transparent;
+  background: rgba(36, 138, 61, 0.12);
+  border: 1px solid rgba(36, 138, 61, 0.25);
 }
 .done-hero-text h2 {
   margin: 0 0 4px;
@@ -1743,13 +3726,18 @@ h2 {
   border-bottom: 1px solid var(--fv-line);
   word-break: break-all;
 }
-textarea.source-preview.done-preview {
+.source-preview.done-preview,
+.preview-pane-body .source-preview-plain {
   flex: 1;
   min-height: 220px;
   max-height: none;
   border: 0;
   border-radius: 0;
   resize: none;
+}
+.preview-pane-body {
+  display: flex;
+  flex-direction: column;
 }
 .pack-meta {
   margin: 0;
@@ -1765,7 +3753,6 @@ textarea.source-preview.done-preview {
   font-size: 13px;
   line-height: 1.45;
   color: var(--fv-accent);
-  font-weight: 600;
 }
 .next-tip-line {
   margin: 0;
@@ -1853,10 +3840,21 @@ textarea.source-preview.done-preview {
   margin-top: 8px;
   border-radius: 8px;
 }
-.done-side {
+.side-intent {
   display: flex;
   flex-direction: column;
   gap: 14px;
+  flex-shrink: 0;
+}
+.side-intent:not(.done-side) {
+  margin-top: auto;
+}
+.done-side {
+  border-color: var(--fv-line);
+  background: #fafafa;
+}
+.card.preview {
+  flex-shrink: 0;
 }
 .btn-pulse {
   animation: btn-pulse 1.6s ease-in-out infinite;
@@ -1960,3 +3958,4 @@ textarea.source-preview {
   font-family: inherit;
 }
 </style>
+<style src="./inv-teach.css"></style>

@@ -1,15 +1,16 @@
-import { dirname, resolve } from "node:path";
+import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { defineConfig } from "vite";
 import vue from "@vitejs/plugin-vue";
+import { viteEnrichValueJsPackPlugin } from "./lib/vite-enrich-valuejs-pack.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
-// GitHub Project Pages: https://ful-bee.github.io/Skill-Protect/（CI 注入 VITE_BASE）
+// GitHub Project Pages: https://ful-bee.github.io/Skill-Protect/
 export default defineConfig({
   base: process.env.VITE_BASE || "./",
   root: __dirname,
-  plugins: [vue()],
+  plugins: [vue(), viteEnrichValueJsPackPlugin()],
   build: {
     rollupOptions: {
       output: {
@@ -25,10 +26,12 @@ export default defineConfig({
       "/api/valuejs": {
         target: "http://127.0.0.1:3100",
         changeOrigin: true,
-      },
-      "/api/skill-protect": {
-        target: "http://127.0.0.1:3100",
-        changeOrigin: true,
+        bypass(req) {
+          const p = (req.url || "").split("?")[0];
+          if (req.method === "POST" && p === "/api/valuejs/pack") {
+            return false;
+          }
+        },
       },
     },
   },

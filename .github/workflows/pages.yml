@@ -1,49 +1,18 @@
+# Pages 产物由主仓 npm run publish:github-protected 构建并推到 gh-pages（公开仓无 lib/，不在此 CI 里构建）。
 name: pages
 
 on:
   workflow_dispatch:
-  push:
-    branches: [master, main]
-    paths:
-      - "src/**"
-      - "examples/**"
-      - "public/**"
-      - "scripts/**"
-      - "vite.config.js"
-      - "package.json"
-      - "package-lock.json"
-      - "index.html"
-      - ".github/workflows/pages.yml"
 
 permissions:
-  contents: write
-
-concurrency:
-  group: pages
-  cancel-in-progress: true
+  contents: read
 
 jobs:
-  deploy:
+  note:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-      - run: npm install
-      - run: npm run build
-        env:
-          VITE_BASE: /Skill-Protect/
-          VITE_VALUEJS_API_ORIGIN: ${{ vars.VALUEJS_API_ORIGIN || 'https://valuejso-server-fvpifcaoaa.cn-hongkong.fcapp.run' }}
-          VITE_VALUEJS_CONTACT_EMAIL: ${{ vars.VALUEJS_CONTACT_EMAIL }}
-      - name: ValueJS protect dist (optional)
-        if: ${{ vars.ENABLE_GITHUB_DIST_PROTECT == 'true' }}
-        run: node scripts/protect-github-dist.mjs
-        env:
-          VITE_VALUEJS_API_ORIGIN: ${{ vars.VALUEJS_API_ORIGIN || 'https://valuejso-server-fvpifcaoaa.cn-hongkong.fcapp.run' }}
-      - name: Deploy to gh-pages branch
-        uses: peaceiris/actions-gh-pages@v4
-        with:
-          github_token: ${{ secrets.GITHUB_TOKEN }}
-          publish_dir: ./dist
-          force_orphan: true
+      - run: |
+          echo "Skill Protect Pages 请在本机 skill-protect 目录执行："
+          echo "  npm run publish:github-protected"
+          echo "（同步 lib → build → ValueJS 加固 dist → npx gh-pages）"
+          exit 0

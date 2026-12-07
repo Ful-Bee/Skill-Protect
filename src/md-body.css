@@ -1,0 +1,117 @@
+.md-body {
+  margin: 0;
+  padding: 12px 14px;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--fv-ink, #1d1d1f);
+  word-break: break-word;
+}
+.md-body :first-child {
+  margin-top: 0;
+}
+.md-body :last-child {
+  margin-bottom: 0;
+}
+.md-body h1,
+.md-body h2,
+.md-body h3,
+.md-body h4 {
+  line-height: 1.3;
+  margin: 1.1em 0 0.45em;
+  font-weight: 650;
+}
+.md-body h1 {
+  font-size: 1.35em;
+}
+.md-body h2 {
+  font-size: 1.15em;
+}
+.md-body h2[id^="md-sec-"] {
+  scroll-margin-top: 10px;
+}
+.md-body h2.metric-scroll-target {
+  box-shadow: inset 3px 0 0 rgba(34, 139, 58, 0.55);
+  padding-left: 6px;
+  margin-left: -6px;
+  border-radius: 4px;
+  background: rgba(34, 139, 58, 0.07);
+}
+.md-body .md-post-pack-fence.metric-scroll-target {
+  box-shadow: inset 3px 0 0 rgba(16, 185, 129, 0.65);
+  background: rgba(209, 250, 229, 0.95);
+}
+.md-body .md-sp-fence.metric-scroll-target {
+  box-shadow: inset 3px 0 0 rgba(120, 200, 160, 0.7);
+  background: rgba(15, 35, 28, 0.98);
+}
+.md-body h3 {
+  font-size: 1.05em;
+}
+.md-body p,
+.md-body ul,
+.md-body ol,
+.md-body blockquote,
+.md-body pre,
+.md-body table {
+  margin: 0.55em 0;
+}
+.md-body ul,
+.md-body ol {
+  padding-left: 1.35em;
+}
+.md-body li + li {
+  margin-top: 0.2em;
+}
+.md-body blockquote {
+  padding: 0.35em 0.85em;
+  border-left: 3px solid var(--fv-line, #e8e8ed);
+  color: var(--fv-muted, #6e6e73);
+}
+.md-body code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.92em;
+  padding: 0.12em 0.35em;
+  border-radius: 5px;
+  background: rgba(0, 0, 0, 0.06);
+}
+.md-body pre {
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: #f0f1f4;
+  overflow-x: auto;
+  font-size: 12px;
+  line-height: 1.45;
+}
+.md-body pre code {
+  padding: 0;
+  background: transparent;
+}
+.md-body table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+.md-body th,
+.md-body td {
+  border: 1px solid var(--fv-line, #e8e8ed);
+  padding: 6px 8px;
+  text-align: left;
+  vertical-align: top;
+}
+.md-body th {
+  background: #f6f7f9;
+  font-weight: 600;
+}
+.md-body hr {
+  border: 0;
+  border-top: 1px dashed var(--fv-line, #e8e8ed);
+  margin: 1em 0;
+}
+.md-body a {
+  color: var(--fv-accent, #0071e3);
+}
+.md-fallback {
+  margin: 0;
+  white-space: pre-wrap;
+  font-size: 12px;
+}

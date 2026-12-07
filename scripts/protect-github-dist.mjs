@@ -9,9 +9,9 @@ import { fileURLToPath } from "node:url";
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const assetsDir = path.join(root, "dist", "assets");
 
+/** 发布加固 dist 默认本机 ValueJS（与 pack 接口一致，不是 skill-protect 远程封装）。 */
 const PACK_TARGET = String(
   process.env.VALUEJS_PACK_TARGET ||
-  process.env.VITE_VALUEJS_API_ORIGIN ||
   "http://127.0.0.1:3100",
 ).replace(/\/$/, "");
 

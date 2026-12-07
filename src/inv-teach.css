@@ -1,0 +1,169 @@
+/* 保护分析色标：绿底标识 + title 悬浮讲解 */
+.inv-badge {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  padding: 2px 8px;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 650;
+  line-height: 1.35;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  cursor: help;
+  border: 1px solid transparent;
+  letter-spacing: -0.01em;
+}
+.inv-badge.tone-pack {
+  color: #0b5e28;
+  background: rgba(34, 139, 58, 0.16);
+  border-color: rgba(34, 139, 58, 0.32);
+}
+.inv-badge.tone-post-add {
+  color: #065f46;
+  background: rgba(255, 255, 255, 0.92);
+  border-color: rgba(16, 185, 129, 0.42);
+}
+.inv-badge.tone-plain {
+  color: #0f6b3d;
+  background: rgba(61, 186, 109, 0.14);
+  border-color: rgba(46, 155, 95, 0.3);
+}
+.inv-badge.tone-pending {
+  color: #8a4f00;
+  background: rgba(199, 124, 0, 0.12);
+  border-color: rgba(199, 124, 0, 0.35);
+}
+.inv-badge.tone-warn {
+  color: #9b1c1c;
+  background: rgba(201, 52, 52, 0.1);
+  border-color: rgba(201, 52, 52, 0.28);
+}
+.analyze-legend {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-left: 8px;
+}
+
+/* 保护后-隐藏：暗色围栏 */
+.md-sp-fence {
+  margin: 0.65em 0;
+  border: 1px solid rgba(52, 90, 72, 0.55);
+  border-radius: 10px;
+  overflow: hidden;
+  background: linear-gradient(180deg, #24352c 0%, #1a2821 100%);
+  color: #dce8e1;
+}
+.md-sp-fence .inv-badge.tone-pack {
+  color: #b8f0d0;
+  background: rgba(255, 255, 255, 0.1);
+  border-color: rgba(184, 240, 208, 0.28);
+}
+.md-sp-fence-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(0, 0, 0, 0.2);
+}
+.md-sp-fence-pre {
+  margin: 0 !important;
+  padding: 10px 12px !important;
+  border-radius: 0 !important;
+  background: transparent !important;
+  color: #c5ddd0;
+}
+.md-sp-fence-pre code {
+  color: inherit;
+  background: transparent;
+}
+
+/* 保护后-新增：统一亮色卡片（正文 + 代码同容器，不再套第二层灰框） */
+.md-post-pack-fence {
+  margin: 0.65em 0;
+  border: 1px solid rgba(16, 185, 129, 0.38);
+  border-radius: 10px;
+  overflow: hidden;
+  background: rgba(236, 253, 245, 0.82);
+}
+.md-post-pack-fence-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-bottom: 1px solid rgba(16, 185, 129, 0.22);
+  background: rgba(209, 250, 229, 0.88);
+}
+.md-post-pack-fence-body {
+  padding: 8px 12px 10px;
+  color: var(--fv-ink, #1d1d1f);
+}
+.md-post-pack-fence-body > p {
+  margin: 0 0 8px;
+  font-size: 13px;
+  line-height: 1.5;
+}
+.md-post-pack-fence-body > p:last-child {
+  margin-bottom: 0;
+}
+.md-post-pack-fence-body > h2,
+.md-post-pack-fence-body > h3 {
+  margin: 0 0 8px;
+  font-size: 1.05em;
+}
+.md-post-pack-fence-body pre {
+  margin: 0 !important;
+  padding: 8px 10px !important;
+  border-radius: 8px !important;
+  background: rgba(255, 255, 255, 0.75) !important;
+  border: 1px solid rgba(16, 185, 129, 0.2);
+  font-size: 12px;
+  line-height: 1.45;
+}
+.md-post-pack-fence-body pre code {
+  background: transparent;
+  padding: 0;
+}
+
+/* 保护后-变更：路由表单元格内原文 vs 变更后 */
+.inv-badge.tone-pack-change {
+  color: #8a4f00;
+  background: rgba(255, 247, 230, 0.95);
+  border-color: rgba(199, 124, 0, 0.4);
+}
+.md-route-pack-change {
+  margin: 2px 0;
+  padding: 6px 8px;
+  border-radius: 8px;
+  border: 1px solid rgba(199, 124, 0, 0.35);
+  background: rgba(255, 251, 240, 0.95);
+  text-align: left;
+}
+.md-route-pack-change-head {
+  margin-bottom: 4px;
+}
+.md-route-change-line {
+  margin: 0 0 4px;
+  font-size: 11px;
+  line-height: 1.4;
+}
+.md-route-change-line:last-child {
+  margin-bottom: 0;
+}
+.md-route-change-k {
+  display: inline-block;
+  min-width: 3em;
+  margin-right: 4px;
+  font-weight: 650;
+  color: #8a4f00;
+}
+.md-route-change-line code {
+  font-size: 10px;
+  word-break: break-all;
+  white-space: pre-wrap;
+}
+.md-body td .md-route-pack-change {
+  min-width: 12rem;
+}
