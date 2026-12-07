@@ -499,6 +499,13 @@ watch(
     document.documentElement.lang = value === "zh" ? "zh-CN" : "en";
     document.title =
       value === "zh" ? "Skill Protect · 加密保护" : "Skill Protect";
+    if (
+      inputKind.value === "example" &&
+      (sourceName.value === "客户续增洞察" ||
+        sourceName.value === "Customer Renewal Insights")
+    ) {
+      loadExamplePyRaw();
+    }
   },
   { immediate: true },
 );
