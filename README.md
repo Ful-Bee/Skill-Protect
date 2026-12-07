@@ -6,6 +6,8 @@ Script Protect：在浏览器内解析 SKILL.md，生成 `SKILL.md` + `SkillProt
 
 [打开 Skill Protect 在线 Demo](https://ful-bee.github.io/Skill-Protect/)
 
+**首次开通 GitHub Pages（仓库管理员一次即可）：** [Settings → Pages](https://github.com/Ful-Bee/Skill-Protect/settings/pages) → **Build and deployment** → Source 选 **Deploy from a branch** → Branch **`gh-pages`** / **`/ (root)`** → Save。然后到 [Actions](https://github.com/Ful-Bee/Skill-Protect/actions/workflows/pages.yml) 点 **Run workflow** 或推送 `main`。若 Source 仍为 “GitHub Actions” 但从未成功部署过，`deploy-pages` 会失败并导致 404。
+
 封装在页面内完成，**不上传** SKILL 正文。构建时 `npm run build` 仍会探测云上 Intent/Visit API（`VITE_VALUEJS_API_ORIGIN`），与打包逻辑无关。
 
 ## 功能说明

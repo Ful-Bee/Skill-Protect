@@ -5,8 +5,9 @@ import vue from "@vitejs/plugin-vue";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
+// GitHub Project Pages: https://ful-bee.github.io/Skill-Protect/（CI 注入 VITE_BASE）
 export default defineConfig({
-  base: "./",
+  base: process.env.VITE_BASE || "./",
   root: __dirname,
   plugins: [vue()],
   build: {

@@ -16,9 +16,7 @@ on:
       - ".github/workflows/pages.yml"
 
 permissions:
-  contents: read
-  pages: write
-  id-token: write
+  contents: write
 
 concurrency:
   group: pages
@@ -26,28 +24,26 @@ concurrency:
 
 jobs:
   deploy:
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
       - run: npm install
       - run: npm run build
         env:
+          VITE_BASE: /Skill-Protect/
           VITE_VALUEJS_API_ORIGIN: ${{ vars.VALUEJS_API_ORIGIN || 'https://valuejso-server-fvpifcaoaa.cn-hongkong.fcapp.run' }}
           VITE_VALUEJS_CONTACT_EMAIL: ${{ vars.VALUEJS_CONTACT_EMAIL }}
-      # 整包 Vite 产物暂无法通过 ValueJS 词法门禁（browser 全局 + tailCode）；默认可选，见 GITHUB-PUBLISH-VALUEJS.md
       - name: ValueJS protect dist (optional)
         if: ${{ vars.ENABLE_GITHUB_DIST_PROTECT == 'true' }}
         run: node scripts/protect-github-dist.mjs
         env:
           VITE_VALUEJS_API_ORIGIN: ${{ vars.VALUEJS_API_ORIGIN || 'https://valuejso-server-fvpifcaoaa.cn-hongkong.fcapp.run' }}
-      - uses: actions/upload-pages-artifact@v3
+      - name: Deploy to gh-pages branch
+        uses: peaceiris/actions-gh-pages@v4
         with:
-          path: dist
-      - id: deployment
-        uses: actions/deploy-pages@v4
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          publish_dir: ./dist
+          force_orphan: true
