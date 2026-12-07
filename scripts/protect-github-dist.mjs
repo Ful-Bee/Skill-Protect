@@ -27,20 +27,13 @@ function isFcGatewayPayload(data) {
 }
 
 async function packFile(sourceName, sourceContent) {
-  const payload = {
+  const { buildSkillProtectValueJsPackPayloadNoHostRequire } = await import(
+    "../lib/valuejs-pack-preset.js"
+  );
+  const payload = buildSkillProtectValueJsPackPayloadNoHostRequire({
+    sourceName: sourceName.replace(/\.js$/, "") + ".js",
     sourceContent,
-    sourceName,
-    downloadFileName: sourceName,
-    packMode: "balanced",
-    effectProtectPriority: "perf",
-    sizeMode: "standard",
-    compressBusinessPayload: false,
-    effectForceLoopIr: false,
-    removeComments: true,
-    enableTimeLimit: false,
-    enablePrivate: false,
-    outputFormat: "esm",
-  };
+  });
   const res = await fetch(`${PACK_TARGET}/api/valuejs/pack`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
